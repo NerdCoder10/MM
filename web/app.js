@@ -257,6 +257,7 @@ $("#upload").addEventListener("submit", async (e) => {
   fd.append("file", $("#file").files[0]);
   fd.append("count", $("#count").value);
   fd.append("deep_listen", options().deep);
+  fd.append("artist", $("#up-artist").value.trim());
   await analyze(() => api("/api/analyze/upload", { method: "POST", body: fd }));
 });
 

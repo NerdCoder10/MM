@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import DATA_DIR, ROOT, calibration, deep, deezer
+from . import DATA_DIR, ROOT, calibration, deep, deezer, recommender
 from .analyzer import analyze_file
 from .catalog import load_catalog
 from .index import DeepIndex
@@ -250,14 +250,15 @@ def recommend(req: RecommendRequest):
     liked_rows, disliked_rows = _rows(req.liked), _rows(req.disliked)
     seeds = [eng.seed_from_row(r) for r in seed_rows]
     seeds += [_external_seed(e) for e in externals.values()]
-    seeds += [eng.seed_from_row(r, weight=0.5) for r in liked_rows]
+    lw = recommender.LIKED_WEIGHT
+    seeds += [eng.seed_from_row(r, weight=lw) for r in liked_rows]
     disliked = [eng.seed_from_row(r) for r in disliked_rows]
     opts = _options(req, set(req.exclude) | set(req.liked) | set(req.disliked))
 
     target = None
     if want_deep:
         extra = [(e["target"], 1.0) for e in externals.values() if e["target"] is not None]
-        target = _taste_vector([(r, 1.0) for r in seed_rows] + [(r, 0.5) for r in liked_rows], disliked_rows,
+        target = _taste_vector([(r, 1.0) for r in seed_rows] + [(r, lw) for r in liked_rows], disliked_rows,
                                extra=extra)
     if target is not None:
         results = eng.recommend(seeds, opts, disliked=disliked, deep_all=_deep_all(target))
@@ -308,6 +309,8 @@ def _analyse(key: str, path: str | None, want_deep: bool, label: dict | None = N
         if d["target"] is not None or not want_deep:
             stored = d.setdefault("label", {})
             if label and any(stored.get(k) != v for k, v in label.items()):  # e.g. a fresher cover link
+                if label.get("artists") != stored.get("artists"):
+                    stored.pop("related", None)  # fetched for another artist
                 stored.update(label)
                 cache.write_text(json.dumps(d))
             return _from_cache(d)
@@ -431,7 +434,8 @@ def _audio_tags(path: str) -> dict:
 
 
 @app.post("/api/analyze/upload")
-def analyze_upload(file: UploadFile = File(...), count: int = Form(10), deep_listen: bool = Form(False)):
+def analyze_upload(file: UploadFile = File(...), count: int = Form(10), deep_listen: bool = Form(False),
+                   artist: str = Form("", max_length=200)):
     filters = Filters(count=max(3, min(15, count)), deep=deep_listen, same_language=False)
     suffix = os.path.splitext(file.filename or "")[1][:8] or ".audio"
     digest = hashlib.sha1()
@@ -447,7 +451,10 @@ def analyze_upload(file: UploadFile = File(...), count: int = Form(10), deep_lis
             tmp.write(chunk)
     ext_id = f"up:{digest.hexdigest()}"
     tags = _audio_tags(tmp.name)
-    label = {"title": tags.get("title") or file.filename or "Uploaded audio", "artists": tags.get("artist", "")}
+    # The artist guides genre, language and taste (see _with_related): from
+    # the form, else from the file's tags.
+    label = {"title": tags.get("title") or file.filename or "Uploaded audio",
+             "artists": artist.strip() or tags.get("artist", "")}
     try:
         _analyse(_cache_key(ext_id), tmp.name, filters.deep and DEEP_ENABLED, label=label)
     finally:

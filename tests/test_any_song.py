@@ -84,3 +84,28 @@ def test_outside_song_is_a_normal_seed(monkeypatch, tmp_path):
 
     with pytest.raises(server.HTTPException):
         server.track("up:missing")
+
+
+def test_upload_artist_from_form_wins(monkeypatch, tmp_path):
+    """The artist typed in the form is used (and replaces an earlier one)."""
+    import io
+    import json
+
+    monkeypatch.setattr(server, "ANALYSIS_CACHE", tmp_path)
+    seen = []
+    monkeypatch.setattr(deezer, "artist_related", lambda name: seen.append(name) or {"related": []})
+    t = np.arange(analyzer.SR * 12) / analyzer.SR
+    y = (0.2 * np.sin(2 * np.pi * 330 * t)).astype(np.float32)
+    a = analyzer.analyze_signal(y)
+    monkeypatch.setattr(server, "analyze_file", lambda path, max_seconds: a)
+    from fastapi.testclient import TestClient
+
+    client = TestClient(server.app)
+    for artist in ("Robyn", "Adele"):
+        r = client.post("/api/analyze/upload", files={"file": ("demo.wav", io.BytesIO(b"x" * 100))},
+                        data={"count": "5", "artist": artist})
+        assert r.status_code == 200, r.text
+        assert r.json()["seed"]["artists"] == artist
+    assert seen == ["Robyn", "Adele"]
+    stored = json.loads(next(tmp_path.glob("*.json")).read_text())
+    assert stored["label"]["artists"] == "Adele"

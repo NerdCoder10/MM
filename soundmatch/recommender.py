@@ -52,6 +52,12 @@ SOUND_WEIGHTS = {
 # much that score counts in their final match.
 DEEP_SHORTLIST = 36
 DEEP_WEIGHT = 0.3
+# Refine: how much a 👎 lowers songs that are similar to it in every respect,
+# whether a 👎'd artist's other songs are dropped, and the weight of a 👍 song
+# as an extra seed (tuned with scripts/evaluate_refine.py).
+DISLIKE_PENALTY = 0.0
+BLOCK_DISLIKED_ARTISTS = True
+LIKED_WEIGHT = 0.5
 # Genre tags that mostly say where an artist is from, not how they sound
 # (many of these artists sing in English).
 ORIGIN_GENRES = {"swedish", "german", "french", "british"}
@@ -105,7 +111,9 @@ class RecommendOptions:
     same_language: bool = False  # only songs from the seed's language scene
     min_genre: float = 0.0  # drop songs whose genre affinity is below this
     exclude_ids: set = field(default_factory=set)
-    fans_holdout: bool = False  # evaluation only: ignore the seed artists' own related lists
+    # Evaluation only: ignore the main seeds' own related lists (not those of
+    # songs the user liked, which are fair game).
+    fans_holdout: bool = False
 
 
 def core_title(title: str) -> str:
@@ -429,7 +437,7 @@ class Recommender:
         for s in disliked or []:
             comp = self.component_scores(s)
             neg = sum(SCORE_WEIGHTS[k] * comp[k] for k in SCORE_WEIGHTS)
-            final = final - 0.35 * np.clip(neg - 0.55, 0, None) * s.weight
+            final = final - DISLIKE_PENALTY * np.clip(neg - 0.55, 0, None) * s.weight
         return final, parts
 
     # --------------------------------------------------------------- recommend
@@ -453,7 +461,8 @@ class Recommender:
         # lift, so seeds without listener data rank as before.
         fans = None
         if fw > 0 and self.related is not None and self.related.available:
-            fans = self.related.scores(self._seed_artist_names(seeds), holdout=opts.fans_holdout,
+            holdout = self._seed_artist_names([sd for sd in seeds if sd.weight >= 1]) if opts.fans_holdout else ()
+            fans = self.related.scores(self._seed_artist_names(seeds), holdout=holdout,
                                        extra=[a for sd in seeds for a in sd.related])
         if fans is not None:
             parts["fans"] = fans
@@ -485,6 +494,8 @@ class Recommender:
                         blocked[r] = True
         if not opts.include_seed_artist:
             blocked |= np.isin(self.artist_keys, list(seed_artists))
+        if BLOCK_DISLIKED_ARTISTS and disliked:
+            blocked |= np.isin(self.artist_keys, [self.artist_keys[d.row] for d in disliked if d.row is not None])
         if not opts.allow_explicit:
             blocked |= self.explicit
         # Holiday songs only for a holiday seed.

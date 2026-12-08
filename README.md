@@ -86,9 +86,21 @@ Listener links cost a little tempo accuracy (92% → 88%) for a 40% gain in resu
 | results by an artist its fans also like | 3% | 5% | 42%† | 27% |
 | same artists as the catalog-seed results | 5% | 9% | **34%** | 100% |
 
-Songs picked from the search box always come with an artist, and uploads usually do (read from the file's tags): SoundMatch then fetches the artists that fans of that artist also like and takes genre, language and taste from them. Without an artist, genre has to be guessed from the sound alone, which is weak; uploads without tags get the neural guess. † Circular: that list is also the yardstick here.
+Songs picked from the search box always come with an artist, and uploads usually do (read from the file's tags, or typed in the upload form's optional "Artist" field): SoundMatch then fetches the artists that fans of that artist also like and takes genre, language and taste from them. Without an artist, genre has to be guessed from the sound alone, which is weak; uploads without tags get the neural guess. † Circular: that list is also the yardstick here.
 
 Tempo for analysed audio uses a flat prior over 40–220 BPM; the beat tracker's default leans towards 120 BPM and agreed with the catalog for only 69% of test previews (now 85%).
+
+### Refine (👍/👎)
+
+`scripts/evaluate_refine.py` simulates a listener on 200 seeds. They 👍 the round-1 results by artists their fans also like and 👎 the rest, then press Refine. It compares the refined list with simply showing the next 10.
+
+| Metric | Round 1 | Next 10 | Refined |
+|---|---|---|---|
+| Fans also like the artist | 25% | 24% | 31% |
+| Genre match | 93% | 91% | 94% |
+| Tempo match | 88% | 78% | 74% |
+
+A 👎 drops that artist's other songs but doesn't push down everything that sounds like it. A softer penalty found more fan-linked songs, but genre fell to 80% and tempo to 50%, so it was dropped. A 👍 counts as half a seed (`LIKED_WEIGHT`).
 
 **What no system can do:** guarantee that you'll like *every* result. Taste depends on lyrics, memories, and artists you already know, and audio doesn't capture those. Three things get you closest: add 2–5 songs you love as seeds, keep deep listening on, and rate results with 👍/👎, then press **Refine**.
 
@@ -99,7 +111,7 @@ Tempo for analysed audio uses a flat prior over 40–220 BPM; the beat tracker's
 - `POST /api/vibe` takes `{text, count, …filters}`
 - `GET /api/search/outside?q=` finds songs that are not in the catalog (Deezer), each with a `deezer_id`
 - `POST /api/analyze/by-name` takes `{title, artist}` or `{deezer_id}`, plus `count`, `deep` and the other filters, and analyses the song's 30 s preview
-- `POST /api/analyze/upload` takes a multipart `file`, `count` and `deep_listen`
+- `POST /api/analyze/upload` takes a multipart `file`, `count`, `deep_listen` and an optional `artist`
 - `GET /api/preview/{track_id}` returns a fresh 30 s preview link (Deezer links expire)
 - `GET /api/media?title=&artist=` returns cover art and a preview URL for a song outside the catalog
 - `GET /api/about` returns catalog size, calibration accuracy, whether deep listening is available and how much of the catalog the index covers

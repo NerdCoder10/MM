@@ -73,20 +73,23 @@ class Related:
         """Whether there are listener links for any of these artists."""
         return any(self.covered[i] for i in self.artist_ids(names))
 
-    def scores(self, seed_artists, holdout: bool = False, extra=()) -> np.ndarray | None:
+    def scores(self, seed_artists, holdout=(), extra=()) -> np.ndarray | None:
         """Per song, 0..1: 1 = an artist fans of the seed artists also like,
         TWO_HOP = liked by fans of those, 0 = no link. None if the seed
         artists have no links at all.
 
-        holdout: ignore the seed artists' own related lists, using only links
-        from other artists (to evaluate honestly against those lists).
+        holdout: artists whose own related lists are ignored, using only links
+        from other artists (to evaluate honestly against those lists); True
+        means all the seed artists.
         extra: artists linked directly to the seed by other means (Deezer's
         list for a seed artist who is not in the catalog)."""
         ids = self.artist_ids(seed_artists)
         adj = self.adj
+        if holdout is True:
+            holdout = seed_artists
         if holdout:
             out = self.out.tolil()
-            for i in ids:
+            for i in self.artist_ids(holdout):
                 out.rows[i], out.data[i] = [], []
             adj = self._symmetric(out.tocsr())
         extra_ids = self.artist_ids(extra)
