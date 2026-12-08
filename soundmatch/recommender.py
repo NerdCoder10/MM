@@ -52,8 +52,11 @@ SOUND_WEIGHTS = {
 # much that score counts in their final match.
 DEEP_SHORTLIST = 36
 DEEP_WEIGHT = 0.3
+# Genre tags that mostly say where an artist is from, not how they sound
+# (many of these artists sing in English).
+ORIGIN_GENRES = {"swedish", "german", "french", "british"}
 # "Fans also like" (related.py): how far a listener link lifts a song.
-FANS_WEIGHT = 0.3
+FANS_WEIGHT = 0.5
 
 NOVELTY_GENRES = {"children", "kids", "comedy"}
 HOLIDAY_RE = (r"\b(?:christmas|xmas|jingle|santa|sleigh|rudolph|mistletoe|navidad|"
@@ -169,6 +172,7 @@ class Recommender:
         self.M = multi_hot(df, self.genres)
         self.M_norm = self.M / self.M.sum(axis=1, keepdims=True)
         self.G = self._genre_similarity()
+        self._origin_mask = np.isin(self.genres, list(ORIGIN_GENRES))
         self.scene = compute_scenes(df)
         self.deep_index = None  # set by the server when a deep index exists
         from .related import Related
@@ -208,9 +212,53 @@ class Recommender:
         return G.astype(np.float32)
 
     def genre_affinity_for_row(self, row: int) -> np.ndarray:
-        """Soft genre vector for a song: how related every genre is to it."""
+        """Soft genre vector for a song: how related every genre is to it.
+
+        Tags that only say where an artist is from (Robyn is "swedish", Oasis
+        "british") count half when the song also has a style tag: fans of
+        Robyn want synth-pop, not any Swedish song. Language is handled
+        separately (scene.py)."""
         own = self.M[row] > 0
-        return self.G[own].max(axis=0)
+        origin = own & self._origin_mask
+        style = own & ~self._origin_mask
+        if not origin.any():
+            return self.G[own].max(axis=0)
+        if style.any():
+            return np.maximum(self.G[style].max(axis=0), 0.5 * self.G[origin].max(axis=0))
+        # Only an origin tag: take the style from the artist's other songs,
+        # or else from the artists their fans also like.
+        same_artist = self.M[self.artist_keys == self.artist_keys[row]] > 0
+        style = same_artist.any(axis=0) & ~self._origin_mask
+        if style.any():
+            style_aff = self.G[style].max(axis=0)
+        elif self.scene[row].argmax() != 0:
+            # Sung in the local language: here the origin tag is the style
+            # (Swedish-language pop listeners want Swedish-language pop).
+            return self.G[own].max(axis=0)
+        else:
+            style_aff = self._style_from_fans(row)
+            if style_aff is None:
+                return self.G[own].max(axis=0)  # nothing better to go on
+        return np.maximum(style_aff, 0.5 * self.G[origin].max(axis=0))
+
+    def _style_from_fans(self, row: int) -> np.ndarray | None:
+        """Genre affinity from the style tags of artists linked by listeners."""
+        rel = getattr(self, "related", None)
+        if rel is None or not rel.available:
+            return None
+        ids = rel.artist_ids(self.df.at[row, "artist_list"])
+        linked = np.zeros(rel.adj.shape[0], dtype=np.float32)
+        for i in ids:
+            linked[rel.adj[i].indices] = 1
+        if not linked.any():
+            return None
+        songs = np.flatnonzero(np.asarray(rel.song_artists @ linked).ravel() > 0)
+        votes = (self.M[songs] > 0)[:, ~self._origin_mask].sum(axis=0).astype(np.float32)
+        if votes.sum() == 0:
+            return None
+        full = np.zeros(len(self.genres), dtype=np.float32)
+        full[~self._origin_mask] = votes / votes.max()
+        return np.clip(full @ self.G / (full.sum() + 1e-9) * 3, 0, 1) * 0.5 + full * 0.5
 
     def neighbours(self, sound_vec: np.ndarray, k: int = 60) -> np.ndarray:
         d = np.linalg.norm(self.X - sound_vec, axis=1)

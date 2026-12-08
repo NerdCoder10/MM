@@ -113,8 +113,11 @@ button.secondary:hover { border-color: var(--accent); }
 .card-foot { display: flex; justify-content: space-between; align-items: center; font-size: 12px; color: var(--muted); gap: 8px; }
 .rate { display: flex; gap: 6px; }
 .rate button { background: var(--panel-2); border: 1px solid var(--line); border-radius: 8px; padding: 5px 9px; cursor: pointer; font-size: 15px; }
+.rate button.more-like { font-size: 12px; color: var(--text); white-space: nowrap; }
+.rate button.more-like:hover { border-color: var(--accent, #8b7bff); }
+.foot-links { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rate button.on { border-color: var(--accent-2); background: #183b33; }
-.breakdown { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px 10px; font-size: 11px; color: var(--muted); }
+.breakdown { display: grid; grid-template-columns: repeat(auto-fit, minmax(42px, 1fr)); gap: 4px 10px; font-size: 11px; color: var(--muted); }
 .breakdown div .track { height: 4px; background: var(--panel-2); border-radius: 3px; margin-top: 2px; }
 .breakdown div .fill { height: 100%; background: var(--accent); border-radius: 3px; }
 
@@ -143,7 +146,7 @@ footer { color: var(--muted); font-size: 12px; text-align: center; padding: 20px
 .saved li button { background: none; border: 0; color: var(--muted); cursor: pointer; margin-left: 6px; }
 
 .toast { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); background: var(--accent); color: #fff; padding: 10px 18px; border-radius: 10px; font-weight: 600; box-shadow: 0 10px 30px #0008; z-index: 50; }
-.breakdown { grid-template-columns: repeat(5, 1fr); }
+.breakdown { grid-template-columns: repeat(auto-fit, minmax(42px, 1fr)); }
 @media (max-width: 640px) {
   .results-head { flex-direction: column; align-items: flex-start; }
   .results-head h2 { font-size: 20px; }
@@ -157,5 +160,3 @@ footer { color: var(--muted); font-size: 12px; text-align: center; padding: 20px
 .suggest li.s-head:hover { background: none; }
 .suggest .s-row { display: flex; gap: .6rem; align-items: center; }
 .suggest .s-row img { width: 34px; height: 34px; border-radius: 4px; object-fit: cover; }
-button.link { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
-button.link:hover { color: var(--text, #fff); }

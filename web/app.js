@@ -379,23 +379,24 @@ function cardHtml(r) {
     <div class="breakdown">${breakdown.map(([k, label]) => `
       <div>${label}<div class="track"><div class="fill" style="width:${r.breakdown[k]}%"></div></div></div>`).join("")}</div>
     <div class="card-foot">
-      <span>${esc(r.genres.slice(0, 2).join(", "))} ·
-        <a class="spotify" href="https://open.spotify.com/track/${encodeURIComponent(r.track_id)}" target="_blank" rel="noopener">Open in Spotify ↗</a>
-        · <button class="more-like link">More like this</button></span>
-      <div class="rate"><button data-r="up" aria-label="I like this">👍</button><button data-r="down" aria-label="Not for me">👎</button></div>
+      <span class="foot-links">${esc(r.genres.slice(0, 2).join(", "))} ·
+        <a class="spotify" href="https://open.spotify.com/track/${encodeURIComponent(r.track_id)}" target="_blank" rel="noopener">Spotify ↗</a></span>
+      <div class="rate">
+        <button class="more-like" title="Find songs like this one">More like this</button>
+        <button data-r="up" aria-label="I like this">👍</button><button data-r="down" aria-label="Not for me">👎</button></div>
     </div>
   </article>`;
 }
 
 function wireCard(card, r) {
-  card.querySelectorAll(".rate button").forEach((b) => b.addEventListener("click", () => {
+  card.querySelectorAll(".rate button[data-r]").forEach((b) => b.addEventListener("click", () => {
     const v = b.dataset.r;
     if (state.ratings[r.track_id] === v) delete state.ratings[r.track_id];
     else state.ratings[r.track_id] = v;
     const now = state.ratings[r.track_id];
     card.classList.toggle("liked", now === "up");
     card.classList.toggle("disliked", now === "down");
-    card.querySelectorAll(".rate button").forEach((x) => x.classList.toggle("on", now === x.dataset.r));
+    card.querySelectorAll(".rate button[data-r]").forEach((x) => x.classList.toggle("on", now === x.dataset.r));
     if (now === "up") saveLiked(r); else removeLiked(r.track_id);
     updateRefine();
   }));

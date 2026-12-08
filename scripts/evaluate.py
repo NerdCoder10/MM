@@ -1,7 +1,8 @@
 """Offline quality check of the recommender against a naive baseline.
 
 For random seed songs, compare the top-10 recommendations with the seed:
-  genre_match   share of results sharing a genre with the seed
+  genre_match   share of results sharing a style genre with the seed (origin
+                tags such as "swedish" only count if the seed has no other)
   scene_match   share in the same language/regional scene
   tempo_match   share within 8% tempo (half/double time allowed)
   energy_gap    mean |energy difference|
@@ -28,7 +29,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from soundmatch.catalog import load_catalog  # noqa: E402
-from soundmatch.recommender import Recommender, RecommendOptions  # noqa: E402
+from soundmatch.recommender import ORIGIN_GENRES, Recommender, RecommendOptions  # noqa: E402
 
 COLS = ["danceability", "energy", "loudness", "speechiness", "acousticness",
         "instrumentalness", "liveness", "valence", "tempo"]
@@ -37,7 +38,9 @@ COLS = ["danceability", "energy", "loudness", "speechiness", "acousticness",
 def metrics(eng, seed_row, rows, idx=None):
     df = eng.df
     s = df.iloc[seed_row]
-    sg = set(s["genres"])
+    # Style genres: tags like "swedish" or "british" say where an artist is
+    # from, not what they sound like, so they only count if there is nothing else.
+    sg = set(s["genres"]) - ORIGIN_GENRES or set(s["genres"])
     rows = list(rows)
     t = np.log2(np.maximum(df["tempo"].to_numpy()[rows], 1) / max(s["tempo"], 1))
     folded = np.minimum(np.abs(t), np.abs(np.abs(t) - 1))

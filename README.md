@@ -18,7 +18,7 @@ pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements-deep.txt
 ```
 
-**Every search is instant** (about 0.1–0.3 s) because deep-listening data for the catalog is computed ahead of time and stored in `data/deep_index.npz` (8-bit embeddings, Deezer ids and cover-art ids). A search is then one matrix product, and cover art needs no API call. To build or extend the index yourself (resumable; about 4 hours for the full catalog on 3 CPU cores):
+**Every search is instant** (about 0.1–0.3 s) because deep-listening data for the catalog is computed ahead of time and stored in `data/deep_index.npz` (8-bit embeddings, Deezer ids and cover-art ids). A search is then one matrix product, and cover art needs no API call. The committed index covers the 45,309 most popular songs (41,171 with audio); the rest are processed on demand the first time they are used. To build or extend the index yourself (resumable, most popular songs first; about 2 more hours for the rest of the catalog on 3 CPU cores):
 
 ```bash
 python scripts/build_deep_index.py               # crawl previews in popularity order, embed them
@@ -26,6 +26,12 @@ python scripts/build_deep_index.py --consolidate # merge shards into data/deep_i
 ```
 
 The server picks up new shards while the crawl runs, so you can use it during the build. A song missing from the index is embedded on demand the first time (a few seconds) and cached.
+
+**"Fans also like" data** comes from Deezer's related artists, which are built from what listeners play together. `data/related_artists.json` covers the 10,000 most popular catalog artists (87% of songs). To refresh or extend it (resumable, about 1.5 hours):
+
+```bash
+python scripts/build_related.py --top 10000
+```
 
 **Docker** (everything included):
 
@@ -44,21 +50,26 @@ docker run -p 8000:8000 -v soundmatch-cache:/app/data/deep_cache soundmatch   # 
 | Calibration | `soundmatch/calibration.py` | Translates raw audio measurements into the catalog's descriptors (energy, valence, danceability…). It was trained on 614 songs. See `data/calibration_report.json`. |
 | Catalog | `soundmatch/catalog.py` | 78,029 songs in 114 genres from the open [Spotify Tracks Dataset](https://huggingface.co/datasets/maharshipandya/spotify-tracks-dataset) (BSD licence). |
 | Language / scene | `soundmatch/scene.py` | Infers each song's language or regional scene from titles, artist names and genres. The "Same language only" filter (on by default) uses it. |
-| Recommender | `soundmatch/recommender.py` | Scores every song on sound, genre affinity, tempo (half/double time aware), language, harmonic key compatibility (Camelot wheel), meter and popularity tier. It then re-ranks for variety: one song per artist, no other versions of your song, no near-duplicates, and no Christmas, children's or comedy tracks unless your song is one. Each result says *why* it matched. |
+| Fans also like | `soundmatch/related.py` | Links between artists whose listeners overlap (Deezer related artists, made symmetric, plus friend-of-a-friend links at a lower weight). A song by an artist that fans of your song's artist also like gets a lift, larger when its genre and sound fit too. |
+| Recommender | `soundmatch/recommender.py` | Scores every song on sound, genre affinity, tempo (half/double time aware), language, harmonic key compatibility (Camelot wheel), meter and popularity tier. Origin tags such as "swedish" or "british" count less than style tags, so Robyn gets synth-pop rather than any Swedish song. It then re-ranks for variety: one song per artist, no other versions of your song, no near-duplicates, and no Christmas, children's or comedy tracks unless your song is one. Each result says *why* it matched. |
 | Website | `web/`, `soundmatch/server.py` | Song search with autocomplete that also finds songs outside the catalog (newer releases, via Deezer): pick one and SoundMatch listens to its preview. Blend up to 5 seed songs, or describe a vibe. "More like this" on any result starts a new search from it. Filters, cover art and 30 s previews. 👍/👎 refinement, saved liked songs, shareable links, copy list / CSV export and Open in Spotify. For songs not in the catalog, analyse the preview by name or upload an audio file. |
 
 ## Accuracy
 
-`python scripts/evaluate.py` compares SoundMatch with plain nearest neighbours on the raw descriptors, over 300 random seed songs (top 10 each):
+`python scripts/evaluate.py` compares SoundMatch with plain nearest neighbours on the raw descriptors, over 300 random seed songs (top 10 each; seeds that have audio in the index and a related-artists list):
 
-| | baseline | SoundMatch | + same language |
-|---|---|---|---|
-| results sharing the seed's genre | 10% | **98%** | 97% |
-| results in the same language/scene | 55% | 96% | **99%** |
-| results at a matching tempo | 79% | **85%** | 84% |
-| distinct artists in 10 results | 9.6 | **10** | **10** |
+| | baseline | SoundMatch | + same language | + deep listening | + fans also like (default) |
+|---|---|---|---|---|---|
+| results by an artist the seed's fans also like* | 3% | 14% | 14% | 16% | **24%** |
+| results sharing the seed's style genre | 12% | **96%** | 96% | 94% | 94% |
+| results in the same language/scene | 61% | 98% | **100%** | 99% | 99% |
+| results at a matching tempo | 80% | 87% | 87% | **93%** | 90% |
+| neural sound similarity to the seed | 0.80 | 0.82 | 0.82 | 0.87 | **0.87** |
+| distinct artists in 10 results | 9.5 | **10** | **10** | **10** | **10** |
 
-With deep listening on (measured on seeds that have audio in the index), results that sound alike to the neural model went from 84% to 87% and tempo matches from 70% to 81%, while genre matches dropped from 89% to 84%: deep listening sometimes picks a song from a neighbouring genre that sounds closer. In spot checks it removed out-of-place picks; for example, Nirvana returns Stone Temple Pilots and Weezer instead of a Spanish-language rock song.
+\* The closest offline stand-in for "someone who likes the seed will like this": Deezer's list of artists related to the seed's artist, which comes from real listening. It is measured hold-out: when ranking, SoundMatch never sees that list, only links from *other* artists. A result outside the list can still be a great pick (the list holds 20 artists), so treat this as a relative measure.
+
+Listener links cost a little tempo accuracy (93% → 90%) for a 50% gain in results that fans actually play. Deep listening and listener links each removed out-of-place picks in spot checks: Nirvana returns Stone Temple Pilots and Weezer instead of a Spanish-language rock song, and Robyn returns CHVRCHES, Tove Lo and Pet Shop Boys instead of Swedish rap.
 
 **What no system can do:** guarantee that you'll like *every* result. Taste depends on lyrics, memories, and artists you already know, and audio doesn't capture those. Three things get you closest: add 2–5 songs you love as seeds, keep deep listening on, and rate results with 👍/👎, then press **Refine**.
 
