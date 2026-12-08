@@ -124,6 +124,11 @@ def search_outside(q: str, limit: int = 5):
 
 @app.get("/api/track/{track_id}")
 def track(track_id: str):
+    if _is_external(track_id):
+        ext = _external(track_id, want_deep=False)
+        if ext is None:
+            raise HTTPException(404, "This analysed song has expired. Search for it again.")
+        return _external_info(track_id, ext)
     rows = _rows([track_id])
     if not rows:
         raise HTTPException(404, "Song not found in the catalog.")
@@ -195,10 +200,12 @@ def _deep_all(target: np.ndarray) -> np.ndarray:
     return sims
 
 
-def _taste_vector(pos: list[tuple[int, float]], neg: list[int]) -> np.ndarray | None:
-    """Weighted mean of liked songs' embeddings, pushed away from disliked ones."""
+def _taste_vector(pos: list[tuple[int, float]], neg: list[int],
+                  extra: list[tuple[np.ndarray, float]] = ()) -> np.ndarray | None:
+    """Weighted mean of liked songs' embeddings, pushed away from disliked ones.
+    `extra`: (embedding, weight) of liked songs outside the catalog."""
     vecs = _vectors([r for r, _ in pos] + neg)
-    p = [(vecs[r], w) for r, w in pos if r in vecs]
+    p = [(vecs[r], w) for r, w in pos if r in vecs] + list(extra)
     if not p:
         return None
     target = np.average(np.vstack([v for v, _ in p]), axis=0, weights=[w for _, w in p])
@@ -211,23 +218,31 @@ def _taste_vector(pos: list[tuple[int, float]], neg: list[int]) -> np.ndarray | 
 @app.post("/api/recommend")
 def recommend(req: RecommendRequest):
     eng = engine()
+    want_deep = req.deep and DEEP_ENABLED
     seed_rows = _rows(req.seeds)
-    if not seed_rows:
+    externals = {i: e for i in req.seeds if _is_external(i) and (e := _external(i, want_deep)) is not None}
+    if not seed_rows and not externals:
         raise HTTPException(404, "Song not found in the catalog.")
     liked_rows, disliked_rows = _rows(req.liked), _rows(req.disliked)
     seeds = [eng.seed_from_row(r) for r in seed_rows]
+    seeds += [_external_seed(e) for e in externals.values()]
     seeds += [eng.seed_from_row(r, weight=0.5) for r in liked_rows]
     disliked = [eng.seed_from_row(r) for r in disliked_rows]
     opts = _options(req, set(req.exclude) | set(req.liked) | set(req.disliked))
 
     target = None
-    if req.deep and DEEP_ENABLED:
-        target = _taste_vector([(r, 1.0) for r in seed_rows] + [(r, 0.5) for r in liked_rows], disliked_rows)
+    if want_deep:
+        extra = [(e["target"], 1.0) for e in externals.values() if e["target"] is not None]
+        target = _taste_vector([(r, 1.0) for r in seed_rows] + [(r, 0.5) for r in liked_rows], disliked_rows,
+                               extra=extra)
     if target is not None:
         results = eng.recommend(seeds, opts, disliked=disliked, deep_all=_deep_all(target))
     else:
         results = eng.recommend(seeds, opts, disliked=disliked)
-    return {"seeds": [eng.song_info(r) for r in seed_rows], "results": results, "deep": target is not None}
+    # Seeds in the order they were given.
+    info = {eng.df.at[r, "track_id"]: eng.song_info(r) for r in seed_rows}
+    info.update({i: _external_info(i, e) for i, e in externals.items()})
+    return {"seeds": [info[i] for i in req.seeds if i in info], "results": results, "deep": target is not None}
 
 
 @app.get("/api/preview/{track_id}")
@@ -255,15 +270,22 @@ def media(title: str, artist: str = ""):
 ANALYSIS_CACHE = DATA_DIR / "analysis_cache"
 
 
-def _analyse(key: str, path: str | None, want_deep: bool):
+def _cache_file(key: str):
+    return ANALYSIS_CACHE / f"{hashlib.sha1(key.encode()).hexdigest()}.json"
+
+
+def _analyse(key: str, path: str | None, want_deep: bool, label: dict | None = None):
     """Listen to a song: descriptors (analyzer.py) and, in parallel, the deep
     embedding. Results are cached by `key` (Deezer id or file hash), so a song
-    is only ever analysed once."""
-    cache = ANALYSIS_CACHE / f"{hashlib.sha1(key.encode()).hexdigest()}.json"
+    is only ever analysed once. Returns None if not cached and no `path`."""
+    cache = _cache_file(key)
     if cache.exists():
         d = json.loads(cache.read_text())
         if d["target"] is not None or not want_deep:
-            return d["raw"], d["report"], (np.array(d["target"], dtype=np.float32) if d["target"] else None)
+            if label and d.get("label") != label:  # e.g. a fresher cover link
+                d["label"] = label
+                cache.write_text(json.dumps(d))
+            return _from_cache(d)
     if path is None:
         return None
     with heavy_slot(), ThreadPoolExecutor(2) as pool:
@@ -276,27 +298,80 @@ def _analyse(key: str, path: str | None, want_deep: bool):
             target = emb.result() if emb else None
         except Exception:
             target = None
+    d = {"raw": analysis.raw, "report": analysis.report,
+         "target": target.tolist() if target is not None else None, "label": label or {}}
     ANALYSIS_CACHE.mkdir(parents=True, exist_ok=True)
-    cache.write_text(json.dumps({"raw": analysis.raw, "report": analysis.report,
-                                 "target": target.tolist() if target is not None else None}))
-    return analysis.raw, analysis.report, target
+    cache.write_text(json.dumps(d))
+    return _from_cache(d)
 
 
-def _analysis_response(analysed, filters: Filters, label: dict, artist: str | None = None):
+def _from_cache(d: dict) -> dict:
+    return {"raw": d["raw"], "report": d["report"], "label": d.get("label") or {},
+            "target": np.array(d["target"], dtype=np.float32) if d.get("target") else None}
+
+
+# Songs outside the catalog get ids too, so they work everywhere a catalog
+# song does (blending, refining, links): "dz:<Deezer id>" or "up:<file hash>".
+def _is_external(track_id: str) -> bool:
+    return track_id.startswith(("dz:", "up:"))
+
+
+def _cache_key(ext_id: str) -> str:
+    kind, _, ident = ext_id.partition(":")
+    return f"{'deezer' if kind == 'dz' else 'upload'}:{ident}"
+
+
+def _external(ext_id: str, want_deep: bool) -> dict | None:
+    """An analysed song outside the catalog, from the cache. Deezer songs are
+    (re-)analysed if needed; uploads only exist in the cache."""
+    key = _cache_key(ext_id)
+    analysed = _analyse(key, None, want_deep)
+    if analysed is not None or not ext_id.startswith("dz:"):
+        return analysed
+    ident = ext_id[3:]
+    if not ident.isdigit():
+        return None
+    hit = deezer.track(int(ident))
+    if not hit:
+        return None
+    path = deezer.download_preview(hit["preview"])
+    try:
+        return _analyse(key, path, want_deep, label=_label(hit))
+    finally:
+        os.unlink(path)
+
+
+def _label(hit: dict) -> dict:
+    return {"title": hit["title"], "artists": hit["artist"], "cover": hit["cover"]}
+
+
+def _external_seed(ext: dict):
     eng = engine()
-    raw, report, target = analysed
-    feats, method = calibration.features_from_analysis(raw)
-    seed = eng.seed_from_features(feats, artist=artist)
-    use_deep = filters.deep and DEEP_ENABLED and target is not None
-    results = eng.recommend([seed], _options(filters), deep_all=_deep_all(target) if use_deep else None)
-    nearest_genres = seed.features.get("genres") or [
-        eng.genres[i] for i in seed.genres_affinity.argsort()[::-1][:3]]
-    return {
-        "seed": {**label, "profile": profile(feats), "genres": nearest_genres, "analysis": report,
-                 "estimate_method": method},
-        "results": results,
-        "deep": use_deep,
-    }
+    feats, _ = calibration.features_from_analysis(ext["raw"])
+    artist = ext["label"].get("artists")
+    if artist:
+        feats["main_artist"] = artist  # so "only other artists" knows who it is
+    return eng.seed_from_features(feats, artist=artist)
+
+
+def _external_info(ext_id: str, ext: dict) -> dict:
+    eng = engine()
+    feats, method = calibration.features_from_analysis(ext["raw"])
+    seed = _external_seed(ext)
+    genres = seed.features.get("genres") or [eng.genres[i] for i in seed.genres_affinity.argsort()[::-1][:3]]
+    label = ext["label"]
+    return {"track_id": ext_id, "title": label.get("title") or "Analysed song",
+            "artists": label.get("artists") or ("Uploaded audio" if ext_id.startswith("up:") else ""),
+            "main_artist": label.get("artists") or "",
+            "cover": label.get("cover"), "profile": profile(feats), "genres": genres,
+            "analysis": ext["report"], "estimate_method": method, "external": True}
+
+
+def _analysis_response(ext_id: str, filters: Filters):
+    """Recommendations for one freshly analysed song."""
+    out = recommend(RecommendRequest(seeds=[ext_id], **filters.model_dump(include=set(Filters.model_fields))))
+    out["seed"] = out["seeds"][0]
+    return out
 
 
 @app.post("/api/analyze/upload")
@@ -314,11 +389,13 @@ def analyze_upload(file: UploadFile = File(...), count: int = Form(10), deep_lis
                 raise HTTPException(413, "File too large (40 MB max).")
             digest.update(chunk)
             tmp.write(chunk)
+    ext_id = f"up:{digest.hexdigest()}"
+    label = {"title": file.filename or "Uploaded audio", "artists": ""}
     try:
-        analysed = _analyse(f"upload:{digest.hexdigest()}", tmp.name, filters.deep and DEEP_ENABLED)
-        return _analysis_response(analysed, filters, {"title": file.filename, "artists": "Uploaded audio"})
+        _analyse(_cache_key(ext_id), tmp.name, filters.deep and DEEP_ENABLED, label=label)
     finally:
         os.unlink(tmp.name)
+    return _analysis_response(ext_id, filters)
 
 
 class PreviewRequest(Filters):
@@ -339,17 +416,16 @@ def analyze_by_name(req: PreviewRequest):
     if not hit:
         raise HTTPException(404, "Couldn't find audio for that song. Try uploading the file instead.")
     want_deep = req.deep and DEEP_ENABLED
-    key = f"deezer:{hit['id']}"
-    analysed = _analyse(key, None, want_deep)  # cached: no download needed
-    if analysed is None:
+    ext_id = f"dz:{hit['id']}"
+    key = _cache_key(ext_id)
+    ext = _analyse(key, None, want_deep, label=_label(hit))  # cached: no download needed
+    if ext is None:
         path = deezer.download_preview(hit["preview"])
         try:
-            analysed = _analyse(key, path, want_deep)
+            _analyse(key, path, want_deep, label=_label(hit))
         finally:
             os.unlink(path)
-    return _analysis_response(analysed, req, {
-        "title": hit["title"], "artists": hit["artist"], "cover": hit["cover"], "preview": hit["preview"],
-    }, artist=hit["artist"])
+    return _analysis_response(ext_id, req)
 
 
 class VibeRequest(Filters):

@@ -272,10 +272,19 @@ async function analyze(call, message) {
   try {
     const data = await call();
     setStatus(null);
+    // The analysed song is now a seed like any other: it can be blended with
+    // more songs, refined with 👍/👎 and shared.
+    const s = data.seed;
+    if (state.seeds.length >= 5) state.seeds.pop();
+    if (!state.seeds.some((x) => x.track_id === s.track_id)) {
+      state.seeds.push({ track_id: s.track_id, title: s.title, artists: s.artists, main_artist: s.main_artist });
+    }
+    renderSeeds();
+    if (state.seeds.length > 1) return recommend(false);
     state.ratings = {}; state.shown = new Set();
-    renderSeedView(data.seed, []);
+    renderSeedView(s, []);
     renderResults(data.results, "Songs you'll likely love");
-    $("#refine").hidden = true;
+    updateUrl({ seeds: s.track_id });
   } catch (err) {
     setStatus(err.message, "error");
   }

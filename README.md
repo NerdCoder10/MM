@@ -65,7 +65,7 @@ With deep listening on (measured on seeds that have audio in the index), results
 ## API
 
 - `GET /api/search?q=` searches the catalog. `GET /api/track/{id}` returns one song.
-- `POST /api/recommend` takes `{seeds: [track_id], liked, disliked, exclude, count, per_artist, include_seed_artist, popularity, allow_explicit, diversity, same_language, deep}`
+- `POST /api/recommend` takes `{seeds: [track_id], liked, disliked, exclude, count, per_artist, include_seed_artist, popularity, allow_explicit, diversity, same_language, deep}`. Seeds can also be analysed songs outside the catalog (`dz:<Deezer id>` or `up:<file hash>`), so they blend, refine and share like any other.
 - `POST /api/vibe` takes `{text, count, …filters}`
 - `GET /api/search/outside?q=` finds songs that are not in the catalog (Deezer), each with a `deezer_id`
 - `POST /api/analyze/by-name` takes `{title, artist}` or `{deezer_id}`, plus `count`, `deep` and the other filters, and analyses the song's 30 s preview

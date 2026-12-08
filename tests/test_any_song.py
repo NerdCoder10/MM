@@ -43,7 +43,7 @@ def test_analyse_by_deezer_id(monkeypatch):
     checked in the analysis cache, and only then downloaded."""
     monkeypatch.setattr(deezer, "track", lambda i: _hit(i, "New Song", "Nobody Known"))
     calls = []
-    monkeypatch.setattr(server, "_analyse", lambda key, path, want_deep: calls.append((key, path)))
+    monkeypatch.setattr(server, "_analyse", lambda key, path, want_deep, label=None: calls.append((key, path)))
 
     class Downloaded(Exception):
         pass
@@ -60,3 +60,27 @@ def test_analyse_by_deezer_id(monkeypatch):
 def test_by_name_needs_title_or_id():
     with pytest.raises(server.HTTPException):
         server.analyze_by_name(server.PreviewRequest())
+
+
+def test_outside_song_is_a_normal_seed(monkeypatch, tmp_path):
+    """An analysed song can be blended with catalog songs and looked up by id."""
+    monkeypatch.setattr(server, "ANALYSIS_CACHE", tmp_path)
+    rng = np.random.default_rng(1)
+    t = np.arange(analyzer.SR * 12) / analyzer.SR
+    beat = (np.sin(2 * np.pi * 2 * t) > 0.95).astype(np.float32)  # 120 BPM clicks
+    y = (0.2 * np.sin(2 * np.pi * 330 * t) + 0.5 * beat + 0.02 * rng.normal(size=t.size)).astype(np.float32)
+    a = analyzer.analyze_signal(y)
+    import json
+
+    server._cache_file("upload:abc").write_text(json.dumps(
+        {"raw": a.raw, "report": a.report, "target": None, "label": {"title": "My demo", "artists": ""}}))
+
+    info = server.track("up:abc")
+    assert info["title"] == "My demo" and info["artists"] == "Uploaded audio" and info["external"]
+    catalog_id = server.engine().search("blinding lights")[0]["track_id"]
+    out = server.recommend(server.RecommendRequest(seeds=["up:abc", catalog_id], count=5))
+    assert [s["track_id"] for s in out["seeds"]] == ["up:abc", catalog_id]
+    assert len(out["results"]) == 5
+
+    with pytest.raises(server.HTTPException):
+        server.track("up:missing")
