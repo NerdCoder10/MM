@@ -6,6 +6,7 @@ to analyse songs that are not in the catalog.
 from __future__ import annotations
 
 import json
+import os
 import tempfile
 import threading
 import time
@@ -16,6 +17,7 @@ from .catalog import base_title, normalize
 
 API = "https://api.deezer.com/search"
 TRACK_API = "https://api.deezer.com/track/"
+ARTIST_API = "https://api.deezer.com/artist/"
 UA = {"User-Agent": "SoundMatch/1.0"}
 COVER_URL = "https://cdn-images.dzcdn.net/images/cover/{md5}/250x250-000000-80-0-0.jpg"
 
@@ -37,7 +39,9 @@ class _RateLimiter:
             time.sleep(delay)
 
 
-_limiter = _RateLimiter(9.0)
+# Several processes may share the quota (server, index builder, ...): each
+# can be given a smaller share.
+_limiter = _RateLimiter(float(os.environ.get("SOUNDMATCH_DEEZER_RPS", "9")))
 
 
 def _get_json(url: str, timeout: float = 8.0) -> dict:
@@ -124,6 +128,26 @@ def _lookup(title: str, artist: str | None) -> dict | None:
         if not artist and hits and hits[0].get("preview"):
             return _pack(hits[0])
     return None
+
+
+def artist_related(name: str) -> dict | None:
+    """Deezer's related artists for an artist (from what listeners play
+    together): {"id", "name", "fans", "related": [names]}. None if not found."""
+    try:
+        data = _get_json(f"{API}/artist?{urllib.parse.urlencode({'q': name, 'limit': 10})}")
+    except Exception:
+        return None
+    want = normalize(name)
+    same = [a for a in data.get("data", []) if normalize(a.get("name", "")) == want]
+    if not same:
+        return {}  # not on Deezer under this name
+    artist = max(same, key=lambda a: a.get("nb_fan", 0))
+    try:
+        rel = _get_json(f"{ARTIST_API}{artist['id']}/related?limit=50")
+    except Exception:
+        return None
+    return {"id": artist["id"], "name": artist["name"], "fans": artist.get("nb_fan", 0),
+            "related": [a["name"] for a in rel.get("data", [])]}
 
 
 def search_tracks(query: str, limit: int = 8) -> list[dict]:

@@ -9,6 +9,11 @@ For random seed songs, compare the top-10 recommendations with the seed:
   artists       distinct artists in the 10 results
   sound_alike   mean neural-audio similarity of results to the seed (raw
                 cosine; needs the deep index)
+  fans_hit      share of results by an artist that Deezer lists as related
+                to the seed's artist, from what listeners play together: the
+                closest offline proxy for "will someone who likes the seed
+                like this". The ranking never sees that list (hold-out: it
+                only uses links from other artists).
 
 Baseline: plain nearest neighbours on the standardised raw descriptors,
 which is what most "similar song" demos do.
@@ -29,12 +34,16 @@ COLS = ["danceability", "energy", "loudness", "speechiness", "acousticness",
         "instrumentalness", "liveness", "valence", "tempo"]
 
 
-def metrics(eng, seed_row, rows):
+def metrics(eng, seed_row, rows, idx=None):
     df = eng.df
     s = df.iloc[seed_row]
     sg = set(s["genres"])
+    rows = list(rows)
     t = np.log2(np.maximum(df["tempo"].to_numpy()[rows], 1) / max(s["tempo"], 1))
     folded = np.minimum(np.abs(t), np.abs(np.abs(t) - 1))
+    own = set(eng.related.own_list(s["main_artist"]).tolist())
+    hits = [bool(own & set(eng.related.artist_ids(df.at[r, "artist_list"]))) for r in rows]
+    with_audio = [r for r in rows if idx is not None and idx.has[r]]
     return {
         "genre_match": np.mean([bool(sg & set(df.at[r, "genres"])) for r in rows]),
         "scene_match": np.mean(eng.scene[rows].argmax(1) == eng.scene[seed_row].argmax()),
@@ -42,7 +51,8 @@ def metrics(eng, seed_row, rows):
         "energy_gap": np.mean(np.abs(df["energy"].to_numpy()[rows] - s["energy"])),
         "mood_gap": np.mean(np.abs(df["valence"].to_numpy()[rows] - s["valence"])),
         "artists": len({eng.artist_keys[r] for r in rows}),
-        "_rows": list(rows),
+        "sound_alike": float(np.mean(idx.vec[with_audio] @ idx.vec[seed_row])) if with_audio else np.nan,
+        "fans_hit": np.mean(hits) if own else np.nan,
     }
 
 
@@ -55,8 +65,7 @@ def main():
     Z = df[COLS].to_numpy(dtype=float)
     Z = (Z - Z.mean(0)) / Z.std(0)
 
-    rng = np.random.default_rng(1)
-    seeds = rng.choice(np.flatnonzero(df["popularity"].to_numpy() >= 40), args.seeds, replace=False)
+    candidates = df["popularity"].to_numpy() >= 40
     idx = None
     try:
         from soundmatch import deep
@@ -67,44 +76,44 @@ def main():
     except Exception:
         idx = None
     if idx is not None:
-        # Deep listening needs the seed's embedding: only seeds in the index.
-        seeds = seeds[idx.has[seeds]]
-        print(f"deep index: {idx.has.sum()} songs with audio; {len(seeds)} seeds evaluated")
-    sound = {"base": [], "ours": [], "strict": [], "deep": []}
+        candidates &= idx.has  # deep listening needs the seed's embedding
+    if eng.related.available:
+        # fans_hit needs a related list (5+ catalog artists) for the seed's artist.
+        own = np.array([len(eng.related.own_list(a)) >= 5 for a in df["main_artist"]])
+        candidates &= own
+    rng = np.random.default_rng(1)
+    pick = np.flatnonzero(candidates)
+    seeds = rng.choice(pick, min(args.seeds, len(pick)), replace=False)
+    print(f"{len(seeds)} seeds; deep index: {'none' if idx is None else int(idx.has.sum())} songs; "
+          f"related lists: {int(eng.related.has_list.sum())} artists")
 
-    def sound_alike(s, rows):
-        if idx is None:
-            return np.nan
-        rows = [r for r in rows if idx.has[r]]
-        return float(np.mean(idx.vec[rows] @ idx.vec[s])) if rows else np.nan
+    def system(fans_weight=0.0, deep_on=False, same_language=False):
+        def run(s):
+            deep_all = None
+            if deep_on:
+                deep_all = deep.similarity_array(idx.vec @ idx.vec[s]).astype(np.float32)
+                deep_all[~idx.has] = np.nan
+            recs = eng.recommend([eng.seed_from_row(int(s))],
+                                 RecommendOptions(count=10, same_language=same_language, fans_holdout=True),
+                                 deep_all=deep_all, fans_weight=fans_weight)
+            return [r["row"] for r in recs]
+        return run
 
-    ours, strict, base, deeper = [], [], [], []
-    for s in seeds:
-        recs = eng.recommend([eng.seed_from_row(int(s))], RecommendOptions(count=10))
-        ours.append(metrics(eng, s, [r["row"] for r in recs]))
-        recs = eng.recommend([eng.seed_from_row(int(s))], RecommendOptions(count=10, same_language=True))
-        strict.append(metrics(eng, s, [r["row"] for r in recs]))
+    def baseline(s):
         d = np.linalg.norm(Z - Z[s], axis=1)
         d[eng.song_keys == eng.song_keys[s]] = np.inf
-        base.append(metrics(eng, s, np.argsort(d)[:10]))
-        for name, lst in (("base", base), ("ours", ours), ("strict", strict)):
-            lst[-1]["sound_alike"] = sound_alike(s, lst[-1].pop("_rows", []))
-        if idx is not None:
-            sims = deep.similarity_array(idx.vec @ idx.vec[s]).astype(np.float32)
-            sims[~idx.has] = np.nan
-            recs = eng.recommend([eng.seed_from_row(int(s))], RecommendOptions(count=10, same_language=True),
-                                 deep_all=sims)
-            rows = [r["row"] for r in recs]
-            deeper.append(metrics(eng, s, rows))
-            deeper[-1].pop("_rows")
-            deeper[-1]["sound_alike"] = sound_alike(s, rows)
+        return np.argsort(d)[:10]
 
-    cols = [("baseline", base), ("SoundMatch", ours), ("+same lang", strict)]
-    if deeper:
-        cols.append(("+deep", deeper))
+    cols = [("baseline", baseline), ("SoundMatch", system()), ("+same lang", system(same_language=True))]
+    if idx is not None:
+        cols.append(("+deep", system(deep_on=True, same_language=True)))
+    if eng.related.available:
+        cols.append(("+fans", system(fans_weight=None, deep_on=idx is not None, same_language=True)))
+    results = {name: [metrics(eng, s, fn(s), idx) for s in seeds] for name, fn in cols}
+
     print(f"{'metric':<14}" + "".join(f"{n:>12}" for n, _ in cols))
-    for k in ours[0]:
-        print(f"{k:<14}" + "".join(f"{np.nanmean([m[k] for m in lst]):>12.3f}" for _, lst in cols))
+    for k in next(iter(results.values()))[0]:
+        print(f"{k:<14}" + "".join(f"{np.nanmean([m[k] for m in results[n]]):>12.3f}" for n, _ in cols))
 
 
 if __name__ == "__main__":

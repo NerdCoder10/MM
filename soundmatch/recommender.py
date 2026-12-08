@@ -52,6 +52,8 @@ SOUND_WEIGHTS = {
 # much that score counts in their final match.
 DEEP_SHORTLIST = 36
 DEEP_WEIGHT = 0.3
+# "Fans also like" (related.py): how far a listener link lifts a song.
+FANS_WEIGHT = 0.3
 
 NOVELTY_GENRES = {"children", "kids", "comedy"}
 HOLIDAY_RE = (r"\b(?:christmas|xmas|jingle|santa|sleigh|rudolph|mistletoe|navidad|"
@@ -97,6 +99,7 @@ class RecommendOptions:
     same_language: bool = False  # only songs from the seed's language scene
     min_genre: float = 0.0  # drop songs whose genre affinity is below this
     exclude_ids: set = field(default_factory=set)
+    fans_holdout: bool = False  # evaluation only: ignore the seed artists' own related lists
 
 
 def core_title(title: str) -> str:
@@ -168,6 +171,9 @@ class Recommender:
         self.G = self._genre_similarity()
         self.scene = compute_scenes(df)
         self.deep_index = None  # set by the server when a deep index exists
+        from .related import Related
+
+        self.related = Related(df)  # listener links; empty until built
         text = (df["track_name"] + " " + df["album_name"].fillna("")).str.lower()
         self.holiday = text.str.contains(HOLIDAY_RE, regex=True).to_numpy()
 
@@ -348,7 +354,7 @@ class Recommender:
     def recommend(self, seeds: list[Seed], opts: RecommendOptions,
                   disliked: list[Seed] | None = None, deep_fn=None,
                   deep_weight: float | None = None, deep_all: np.ndarray | None = None,
-                  deep_pool: int = 300) -> list[dict]:
+                  deep_pool: int = 300, fans_weight: float | None = None) -> list[dict]:
         """Deep listening (deep.py) can be blended into the match score:
         `deep_all` holds a 0..1 sound-alike score for every catalog song
         (nan = no audio), from the pre-computed deep index; or
@@ -358,6 +364,19 @@ class Recommender:
         final, parts = self.score(seeds, disliked)
         final = final.copy()
         w = DEEP_WEIGHT if deep_weight is None else deep_weight
+        fw = FANS_WEIGHT if fans_weight is None else fans_weight
+
+        # "Fans also like": lift songs by artists that listeners of the seed
+        # artists also play, when their genre and sound fit too. Only ever a
+        # lift, so seeds without listener data rank as before.
+        fans = None
+        if fw > 0 and self.related is not None and self.related.available:
+            fans = self.related.scores(self._seed_artist_names(seeds), holdout=opts.fans_holdout)
+        if fans is not None:
+            parts["fans"] = fans
+            # Move a linked song part of the way towards a perfect score.
+            lift = fw * fans * (0.4 + 0.6 * parts["genre"]) * (0.4 + 0.6 * parts["sound"])
+            final = final + lift * (1 - np.clip(final, 0, 1))
 
         deep_scores: dict[int, float] = {}
         blocked = np.zeros(len(self.df), dtype=bool)
@@ -481,12 +500,25 @@ class Recommender:
             info["match"] = round(float(final[i]) * 100, 1)
             info["breakdown"] = {k: round(float(parts[k][i]) * 100) for k in SCORE_WEIGHTS}
             info["why"] = self.explain(seeds[0].features, i, parts, seeds[0].neutral)
+            if fans is not None:
+                info["breakdown"]["fans"] = round(float(fans[i]) * 100)
+                if fans[i] >= 1.0 and self.artist_keys[i] not in seed_artists:
+                    info["why"] = ["Fans of your song's artist like this artist"] + info["why"][:3]
             if i in deep_scores:
                 info["breakdown"]["deep"] = round(deep_scores[i] * 100)
                 if deep_scores[i] >= 0.75:
                     info["why"] = ["Sounds alike (neural listening)"] + info["why"][:3]
             results.append(info)
         return results
+
+    def _seed_artist_names(self, seeds: list[Seed]) -> list[str]:
+        names = []
+        for s in seeds:
+            if s.row is not None:
+                names += list(self.df.at[s.row, "artist_list"])
+            elif s.features.get("main_artist"):
+                names.append(s.features["main_artist"])
+        return names
 
     # ----------------------------------------------------------------- display
     def song_info(self, row: int) -> dict:

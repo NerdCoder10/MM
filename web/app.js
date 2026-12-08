@@ -358,7 +358,7 @@ function renderResults(results, title) {
   $("#results-wrap").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-const BREAKDOWN_LABELS = { sound: "Sound", genre: "Genre", tempo: "Tempo", scene: "Language", deep: "Listening" };
+const BREAKDOWN_LABELS = { sound: "Sound", genre: "Genre", tempo: "Tempo", scene: "Language", deep: "Listening", fans: "Fans" };
 
 function cardHtml(r) {
   const breakdown = Object.entries(BREAKDOWN_LABELS).filter(([k]) => r.breakdown[k] !== undefined);

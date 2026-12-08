@@ -60,6 +60,29 @@ def deep_index() -> DeepIndex | None:
     return idx
 
 
+_related_state = {"checked": 0.0, "mtime": None}
+
+
+def refresh_related() -> None:
+    """Pick up new "fans also like" data (scripts/build_related.py) without
+    a restart. Checks the file at most once a minute."""
+    import time
+
+    from . import related
+
+    now = time.monotonic()
+    if now - _related_state["checked"] < 60:
+        return
+    _related_state["checked"] = now
+    mtime = related.PATH.stat().st_mtime if related.PATH.exists() else None
+    if _related_state["mtime"] is None:
+        _related_state["mtime"] = mtime  # loaded with the engine
+    elif mtime != _related_state["mtime"]:
+        _related_state["mtime"] = mtime
+        eng = engine()
+        eng.related = related.Related(eng.df)
+
+
 def _warm_analyzer() -> None:
     from .analyzer import SR, analyze_signal
 
@@ -218,6 +241,7 @@ def _taste_vector(pos: list[tuple[int, float]], neg: list[int],
 @app.post("/api/recommend")
 def recommend(req: RecommendRequest):
     eng = engine()
+    refresh_related()
     want_deep = req.deep and DEEP_ENABLED
     seed_rows = _rows(req.seeds)
     externals = {i: e for i in req.seeds if _is_external(i) and (e := _external(i, want_deep)) is not None}
