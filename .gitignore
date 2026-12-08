@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+data/tracks_raw.csv
+data/catalog.pkl
+data/calibration_samples/
+.venv/
+data/scenes.npy

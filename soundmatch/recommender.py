@@ -1,0 +1,465 @@
+"""The similarity engine.
+
+Given one or more seed songs (and optionally songs the listener liked or
+disliked), every song in the catalog gets a match score in 0..1 built
+from several separately-measured kinds of similarity:
+
+  sound      weighted distance over the descriptors that shape how a song
+             feels: energy, danceability, mood (valence), acoustic vs.
+             electronic, vocal vs. instrumental, rap/spoken vs. sung,
+             loudness, live feel, length
+  genre      soft genre affinity. Genres are related to each other through
+             co-occurrence, sound and name ("indie-pop" ~ "pop"), so a
+             synth-pop seed can still match a dance-pop song
+  tempo      BPM closeness; half- and double-time count as near matches
+  harmony    key compatibility on the Camelot wheel
+  meter      same time signature (3/4 waltz vs. 4/4)
+  reach      similar popularity tier
+  scene      same language / regional scene (see scene.py)
+
+The candidate list is then re-ranked for variety: at most `per_artist`
+songs per artist, never another version of a seed, and maximal marginal
+relevance so the results are not 15 near-copies of each other.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+import numpy as np
+import pandas as pd
+
+from .catalog import genre_list, multi_hot, normalize
+from .scene import compute_scenes
+
+NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
+
+# Weight of each descriptor inside the "sound" distance.
+SOUND_WEIGHTS = {
+    "energy": 1.6,
+    "valence": 1.3,
+    "danceability": 1.2,
+    "acousticness": 1.3,
+    "instrumentalness": 1.2,
+    "speechiness": 1.0,
+    "loudness": 0.8,
+    "liveness": 0.3,
+    "duration": 0.25,
+}
+
+# Weight of each kind of similarity in the final score.
+SCORE_WEIGHTS = {
+    "sound": 0.40,
+    "genre": 0.27,
+    "tempo": 0.11,
+    "scene": 0.09,
+    "harmony": 0.05,
+    "reach": 0.05,
+    "meter": 0.03,
+}
+
+
+@dataclass
+class Seed:
+    """A song used as the reference. Either a catalog row index, or a
+    feature vector from audio analysis (row is None)."""
+
+    features: dict
+    genres_affinity: np.ndarray | None = None  # soft genre vector (G,)
+    scene: np.ndarray | None = None  # language / regional scene probabilities
+    row: int | None = None
+    weight: float = 1.0
+
+
+@dataclass
+class RecommendOptions:
+    count: int = 10
+    per_artist: int = 1
+    include_seed_artist: bool = True
+    popularity: str = "any"  # any | popular | hidden
+    allow_explicit: bool = True
+    diversity: float = 0.25  # 0 = pure similarity, 1 = maximum variety
+    exclude_ids: set = field(default_factory=set)
+
+
+def core_title(title: str) -> str:
+    """Title up to the first comma, colon or bracket: the name of the piece."""
+    return normalize(re.split(r"[,:(\[]| - ", str(title))[0])
+
+
+def camelot(key: int, mode: int) -> tuple[int, int]:
+    """Position on the Camelot wheel: (number 1-12, 0=minor/A, 1=major/B)."""
+    if key < 0:
+        return (-1, mode)
+    # C major = 8B, A minor = 8A. Each fifth up is +1.
+    if mode == 1:
+        num = (8 + 7 * key) % 12
+    else:
+        num = (8 + 7 * ((key + 3) % 12)) % 12
+    return (num if num else 12, mode)
+
+
+def key_name(key: int, mode: int) -> str:
+    if key < 0:
+        return "unknown key"
+    return f"{NOTE_NAMES[int(key)]} {'major' if mode else 'minor'}"
+
+
+class Recommender:
+    def __init__(self, catalog: pd.DataFrame):
+        self.df = catalog.reset_index(drop=True)
+        df = self.df
+        n = len(df)
+
+        # ---- sound space (each column scaled to unit spread)
+        cols = {
+            "energy": df["energy"].to_numpy(),
+            "valence": df["valence"].to_numpy(),
+            "danceability": df["danceability"].to_numpy(),
+            "acousticness": np.sqrt(df["acousticness"].to_numpy()),
+            "instrumentalness": np.sqrt(df["instrumentalness"].to_numpy()),
+            "speechiness": np.log10(df["speechiness"].to_numpy() * 100 + 1) / 2,
+            "loudness": np.clip(df["loudness"].to_numpy(), -40, 2),
+            "liveness": np.sqrt(df["liveness"].to_numpy()),
+            "duration": np.log(df["duration_ms"].clip(30_000, 1_200_000).to_numpy()),
+        }
+        self.sound_names = list(SOUND_WEIGHTS)
+        X = np.column_stack([cols[k] for k in self.sound_names]).astype(np.float32)
+        self.sound_mean = X.mean(axis=0)
+        self.sound_std = X.std(axis=0) + 1e-6
+        self.sound_w = np.sqrt(np.array([SOUND_WEIGHTS[k] for k in self.sound_names], dtype=np.float32))
+        self.X = ((X - self.sound_mean) / self.sound_std) * self.sound_w
+
+        rng = np.random.default_rng(0)
+        a, b = rng.integers(0, n, 20000), rng.integers(0, n, 20000)
+        self.sound_scale = float(np.median(np.linalg.norm(self.X[a] - self.X[b], axis=1)))
+
+        self.log_tempo = np.log2(df["tempo"].clip(30, 250).to_numpy())
+        cam = [camelot(int(k), int(m)) for k, m in zip(df["key"], df["mode"])]
+        self.cam_num = np.array([c[0] for c in cam])
+        self.cam_mode = np.array([c[1] for c in cam])
+        self.ts = df["time_signature"].to_numpy()
+        self.pop = df["popularity"].to_numpy().astype(np.float32)
+        self.explicit = df["explicit"].to_numpy()
+        self.artist_keys = df["artist_key"].to_numpy()
+        self.song_keys = (df["artist_key"] + "|" + df["title_key"]).to_numpy()
+
+        # ---- genre space
+        self.genres = genre_list(df)
+        self.M = multi_hot(df, self.genres)
+        self.M_norm = self.M / self.M.sum(axis=1, keepdims=True)
+        self.G = self._genre_similarity()
+        self.scene = compute_scenes(df)
+
+        self._search = df["search_key"].to_numpy(dtype=str)
+        self._title = df["title_key"].to_numpy()
+        self._artist = df["artist_key"].to_numpy()
+
+    # ------------------------------------------------------------------ genres
+    def _genre_similarity(self) -> np.ndarray:
+        M = self.M
+        counts = M.sum(axis=0)
+        co = M.T @ M
+        co_sim = co / np.minimum.outer(counts, counts)
+        co_sim = np.sqrt(np.clip(co_sim, 0, 1))
+
+        centroids = (M.T @ self.X) / counts[:, None]
+        c = centroids / (np.linalg.norm(centroids, axis=1, keepdims=True) + 1e-9)
+        sound_sim = np.clip(c @ c.T, 0, 1) ** 2
+
+        tokens = [set(g.replace("-n-", "-").split("-")) for g in self.genres]
+        generic = {"music", "pop", "rock"}  # shared parts that still mean something
+        tok = np.zeros_like(co_sim)
+        for i, ti in enumerate(tokens):
+            for j, tj in enumerate(tokens):
+                shared = ti & tj
+                if shared:
+                    tok[i, j] = 0.8 if shared - generic or len(ti) == len(tj) == 1 else 0.6
+
+        G = np.maximum(co_sim, tok)
+        G = 0.75 * G + 0.25 * sound_sim
+        np.fill_diagonal(G, 1.0)
+        return G.astype(np.float32)
+
+    def genre_affinity_for_row(self, row: int) -> np.ndarray:
+        """Soft genre vector for a song: how related every genre is to it."""
+        own = self.M[row] > 0
+        return self.G[own].max(axis=0)
+
+    def neighbours(self, sound_vec: np.ndarray, k: int = 60) -> np.ndarray:
+        d = np.linalg.norm(self.X - sound_vec, axis=1)
+        return np.argpartition(d, k)[:k]
+
+    def genre_affinity_from_neighbours(self, sound_vec: np.ndarray, k: int = 60) -> np.ndarray:
+        """For analysed audio with no genre tag: vote among the nearest songs."""
+        nn = self.neighbours(sound_vec, k)
+        votes = self.M_norm[nn].sum(axis=0)
+        votes = votes / (votes.max() + 1e-9)
+        return np.clip(votes @ self.G / (votes.sum() + 1e-9) * 3, 0, 1) * 0.5 + votes * 0.5
+
+    # ------------------------------------------------------------------ search
+    def search(self, query: str, limit: int = 10) -> list[dict]:
+        q = normalize(query)
+        if not q:
+            return []
+        words = q.split()
+        mask = np.ones(len(self.df), dtype=bool)
+        for w in words:
+            mask &= np.char.find(self._search, w) >= 0
+        idx = np.flatnonzero(mask)
+        if idx.size == 0:
+            return []
+        score = self.pop[idx].copy()
+        score += np.where(self._title[idx] == q, 200, 0)
+        score += np.array([60 if q.startswith(t) or t.startswith(q) else 0 for t in self._title[idx]])
+        order = idx[np.argsort(-score)][:limit]
+        return [self.song_info(int(i)) for i in order]
+
+    def find(self, title: str, artist: str | None = None) -> int | None:
+        hits = self.search(f"{title} {artist or ''}", limit=1)
+        return hits[0]["row"] if hits else None
+
+    # ------------------------------------------------------------------ seeds
+    def seed_from_row(self, row: int, weight: float = 1.0) -> Seed:
+        r = self.df.iloc[row]
+        return Seed(features=r.to_dict(), genres_affinity=self.genre_affinity_for_row(row),
+                    scene=self.scene[row], row=row, weight=weight)
+
+    def sound_vector(self, f: dict) -> np.ndarray:
+        raw = {
+            "energy": f["energy"],
+            "valence": f["valence"],
+            "danceability": f["danceability"],
+            "acousticness": np.sqrt(np.clip(f["acousticness"], 0, 1)),
+            "instrumentalness": np.sqrt(np.clip(f["instrumentalness"], 0, 1)),
+            "speechiness": np.log10(np.clip(f["speechiness"], 0, 1) * 100 + 1) / 2,
+            "loudness": np.clip(f["loudness"], -40, 2),
+            "liveness": np.sqrt(np.clip(f["liveness"], 0, 1)),
+            "duration": np.log(np.clip(f["duration_ms"], 30_000, 1_200_000)),
+        }
+        v = np.array([raw[k] for k in self.sound_names], dtype=np.float32)
+        return ((v - self.sound_mean) / self.sound_std) * self.sound_w
+
+    def seed_from_features(self, f: dict, weight: float = 1.0, artist: str | None = None) -> Seed:
+        """Seed from analysed audio. If the artist is in the catalog, their
+        genres and language scene are used; otherwise both are inferred from
+        the songs that sound closest, and genre counts for less."""
+        vec = self.sound_vector(f)
+        rows = np.flatnonzero(self._artist == normalize(artist)) if artist else np.array([], int)
+        if rows.size:
+            aff = np.mean([self.genre_affinity_for_row(r) for r in rows], axis=0)
+            aff = aff / (aff.max() + 1e-9)
+            scene = self.scene[rows].mean(axis=0)
+            f = {**f, "genres": sorted({g for r in rows for g in self.df.at[r, "genres"]})}
+        else:
+            aff = 0.5 + 0.5 * self.genre_affinity_from_neighbours(vec)
+            # Language unknown: lean on "international", keep scene neutral-ish.
+            scene = 0.5 * self.scene[self.neighbours(vec)].mean(axis=0)
+            scene[0] += 0.5
+        return Seed(features=f, genres_affinity=aff, scene=scene, weight=weight)
+
+    # ------------------------------------------------------------------ scoring
+    def component_scores(self, seed: Seed) -> dict[str, np.ndarray]:
+        f = seed.features
+        vec = self.X[seed.row] if seed.row is not None else self.sound_vector(f)
+        d = np.linalg.norm(self.X - vec, axis=1)
+        sound = np.exp(-np.log(2) * (d / (0.55 * self.sound_scale)) ** 2)
+
+        if seed.genres_affinity is not None:
+            genre = (self.M_norm @ seed.genres_affinity)
+        else:
+            genre = np.full(len(self.df), 0.5, dtype=np.float32)
+
+        lt = np.log2(np.clip(f["tempo"], 30, 250))
+        diff = np.abs(self.log_tempo - lt)
+        folded = np.minimum(diff, np.abs(diff - 1) + 0.06)  # half/double time
+        tempo = np.exp(-(folded / 0.1) ** 2)
+
+        num, mode = camelot(int(f["key"]), int(f["mode"]))
+        if num < 0:
+            harmony = np.full(len(self.df), 0.5)
+        else:
+            step = np.abs(self.cam_num - num) % 12
+            step = np.minimum(step, 12 - step)
+            same_mode = self.cam_mode == mode
+            harmony = np.select(
+                [(step == 0) & same_mode, step == 0, (step == 1) & same_mode, step <= 2],
+                [1.0, 0.85, 0.8, 0.45], 0.15,
+            )
+            harmony = np.where(self.cam_num < 0, 0.5, harmony)
+
+        meter = np.where(self.ts == f["time_signature"], 1.0, 0.4)
+        if seed.scene is not None:
+            scene = self.scene @ seed.scene
+            # Rescale: same scene ~1, unrelated ~0.
+            scene = np.clip(scene / (seed.scene @ seed.scene + 1e-9), 0, 1)
+        else:
+            scene = np.full(len(self.df), 0.5, dtype=np.float32)
+        if f.get("popularity") is None:
+            reach = np.full(len(self.df), 0.5, dtype=np.float32)
+        else:
+            reach = 1 - np.abs(self.pop - f["popularity"]) / 100
+        return {"sound": sound, "genre": genre, "tempo": tempo, "scene": scene,
+                "harmony": harmony, "meter": meter, "reach": reach}
+
+    def score(self, seeds: list[Seed], disliked: list[Seed] | None = None):
+        total_w = sum(s.weight for s in seeds)
+        parts = {k: np.zeros(len(self.df), dtype=np.float32) for k in SCORE_WEIGHTS}
+        for s in seeds:
+            comp = self.component_scores(s)
+            for k in parts:
+                parts[k] += comp[k] * (s.weight / total_w)
+        final = sum(SCORE_WEIGHTS[k] * parts[k] for k in SCORE_WEIGHTS)
+        for s in disliked or []:
+            comp = self.component_scores(s)
+            neg = sum(SCORE_WEIGHTS[k] * comp[k] for k in SCORE_WEIGHTS)
+            final = final - 0.35 * np.clip(neg - 0.55, 0, None) * s.weight
+        return final, parts
+
+    # --------------------------------------------------------------- recommend
+    def recommend(self, seeds: list[Seed], opts: RecommendOptions,
+                  disliked: list[Seed] | None = None) -> list[dict]:
+        count = int(np.clip(opts.count, 3, 15))
+        final, parts = self.score(seeds, disliked)
+        final = final.copy()
+
+        blocked = np.zeros(len(self.df), dtype=bool)
+        seed_rows = [s.row for s in seeds if s.row is not None]
+        seed_songs = {self.song_keys[r] for r in seed_rows}
+        seed_artists = {self.artist_keys[r] for r in seed_rows}
+        blocked |= np.isin(self.song_keys, list(seed_songs))
+        if opts.exclude_ids:
+            blocked |= self.df["track_id"].isin(opts.exclude_ids).to_numpy()
+        for s in seeds:
+            t = s.features.get("title_key") or normalize(s.features.get("track_name", ""))
+            a = s.features.get("artist_key") or normalize(s.features.get("main_artist", ""))
+            if t and a:
+                same_artist = self._artist == a
+                blocked |= same_artist & (self._title == t)
+                # Other recordings of the same piece ("Clair de Lune, L. 32" vs
+                # "Suite bergamasque, L. 75: III. Clair de lune").
+                core = core_title(s.features.get("track_name", "")) or t
+                for r in np.flatnonzero(same_artist):
+                    other = self._title[r]
+                    other_core = core_title(self.df.at[r, "track_name"])
+                    if (len(core) >= 4 and core in other) or (len(other_core) >= 4 and other_core in t):
+                        blocked[r] = True
+        if not opts.include_seed_artist:
+            blocked |= np.isin(self.artist_keys, list(seed_artists))
+        if not opts.allow_explicit:
+            blocked |= self.explicit
+        if opts.popularity == "popular":
+            blocked |= self.pop < 55
+        elif opts.popularity == "hidden":
+            blocked |= (self.pop > 45) | (self.pop < 10)
+        final[blocked] = -np.inf
+
+        pool = np.argpartition(-final, 400)[:400]
+        pool = pool[np.argsort(-final[pool])]
+        pool = pool[np.isfinite(final[pool])]
+
+        # Maximal marginal relevance with an artist cap.
+        lam = 1 - 0.5 * float(np.clip(opts.diversity, 0, 1))
+        chosen: list[int] = []
+        artist_count: dict[str, int] = {}
+        titles: set[str] = set()
+        while len(chosen) < count and pool.size:
+            if chosen:
+                dmin = np.min(np.linalg.norm(
+                    self.X[pool][:, None, :] - self.X[chosen][None, :, :], axis=2), axis=1)
+                redundancy = np.exp(-(dmin / (0.35 * self.sound_scale)) ** 2)
+                mmr = lam * final[pool] - (1 - lam) * redundancy * 0.5
+            else:
+                mmr = final[pool]
+            best_pos = int(np.argmax(mmr))
+            best = int(pool[best_pos])
+            pool = np.delete(pool, best_pos)
+            artist = self.artist_keys[best]
+            limit = opts.per_artist
+            if artist_count.get(artist, 0) >= limit or self.song_keys[best] in titles:
+                continue
+            artist_count[artist] = artist_count.get(artist, 0) + 1
+            titles.add(self.song_keys[best])
+            chosen.append(best)
+
+        chosen.sort(key=lambda i: -final[i])
+        results = []
+        for i in chosen:
+            info = self.song_info(i)
+            info["match"] = round(float(final[i]) * 100, 1)
+            info["breakdown"] = {k: round(float(parts[k][i]) * 100) for k in SCORE_WEIGHTS}
+            info["why"] = self.explain(seeds[0].features, i, parts)
+            results.append(info)
+        return results
+
+    # ----------------------------------------------------------------- display
+    def song_info(self, row: int) -> dict:
+        r = self.df.iloc[row]
+        return {
+            "row": int(row),
+            "track_id": r["track_id"],
+            "title": r["track_name"],
+            "artists": r["artists"],
+            "main_artist": r["main_artist"],
+            "album": r["album_name"],
+            "genres": list(r["genres"]),
+            "popularity": int(r["popularity"]),
+            "explicit": bool(r["explicit"]),
+            "profile": profile(r.to_dict()),
+        }
+
+    def explain(self, seed: dict, row: int, parts: dict) -> list[str]:
+        r = self.df.iloc[row]
+        out: list[tuple[float, str]] = []
+        sg = set(seed.get("genres") or [])
+        shared = sorted(sg & set(r["genres"]))
+        if shared:
+            out.append((0.9, f"Both {', '.join(shared[:2])}"))
+        elif parts["genre"][row] > 0.6:
+            out.append((0.6, f"Related genre ({', '.join(r['genres'][:2])})"))
+        t1, t2 = max(float(seed["tempo"]), 1.0), max(float(r["tempo"]), 1.0)
+        if abs(t1 - t2) / t1 < 0.04:
+            out.append((0.8, f"Same tempo (~{round(t2)} BPM)"))
+        elif abs(t1 - 2 * t2) / t1 < 0.05 or abs(2 * t1 - t2) / t1 < 0.05:
+            out.append((0.5, f"Half/double-time groove ({round(t2)} BPM)"))
+        for k, label in (("energy", "energy"), ("valence", "mood"), ("danceability", "groove"),
+                         ("acousticness", "acoustic/electronic balance")):
+            if abs(float(seed[k]) - float(r[k])) < 0.06:
+                out.append((0.7 - abs(float(seed[k]) - float(r[k])), f"Matching {label}"))
+        if (float(seed["instrumentalness"]) > 0.5) == (float(r["instrumentalness"]) > 0.5):
+            kind = "instrumental" if r["instrumentalness"] > 0.5 else "vocal-led"
+            out.append((0.4, f"Both {kind}"))
+        if float(seed["speechiness"]) > 0.25 and float(r["speechiness"]) > 0.25:
+            out.append((0.75, "Both rap / spoken-word heavy"))
+        if parts["harmony"][row] >= 0.8:
+            out.append((0.45, f"Harmonically compatible key ({key_name(int(r['key']), int(r['mode']))})"))
+        out.sort(key=lambda x: -x[0])
+        return [t for _, t in out[:4]]
+
+
+def mood_label(valence: float, energy: float) -> str:
+    if energy >= 0.6:
+        return "euphoric / upbeat" if valence >= 0.5 else "intense / aggressive"
+    if energy >= 0.35:
+        return "warm / feel-good" if valence >= 0.5 else "moody / bittersweet"
+    return "peaceful / sweet" if valence >= 0.5 else "melancholic / dark"
+
+
+def profile(f: dict) -> dict:
+    """Human-readable profile of a song's sound."""
+    return {
+        "tempo": round(float(f["tempo"])),
+        "key": key_name(int(f["key"]), int(f["mode"])),
+        "camelot": "".join(str(x) for x in (camelot(int(f["key"]), int(f["mode"]))[0],)) +
+                   ("B" if int(f["mode"]) else "A") if int(f["key"]) >= 0 else "?",
+        "time_signature": f"{int(f['time_signature'])}/4",
+        "mood": mood_label(float(f["valence"]), float(f["energy"])),
+        "voice": ("instrumental" if f["instrumentalness"] > 0.5 else
+                  "rap / spoken" if f["speechiness"] > 0.33 else "sung vocals"),
+        "texture": ("acoustic" if f["acousticness"] > 0.6 else
+                    "electronic / produced" if f["acousticness"] < 0.15 else "mixed acoustic + electric"),
+        "bars": {k: round(float(f[k]), 3) for k in
+                 ("energy", "danceability", "valence", "acousticness",
+                  "instrumentalness", "speechiness", "liveness")},
+        "loudness": round(float(f["loudness"]), 1),
+    }
