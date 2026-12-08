@@ -1,0 +1,6 @@
+.git
+__pycache__
+data/deep_cache
+data/tracks_raw.csv
+data/catalog.pkl
+data/scenes.npy

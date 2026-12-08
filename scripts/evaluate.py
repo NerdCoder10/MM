@@ -54,17 +54,20 @@ def main():
 
     rng = np.random.default_rng(1)
     seeds = rng.choice(np.flatnonzero(df["popularity"].to_numpy() >= 40), args.seeds, replace=False)
-    ours, base = [], []
+    ours, strict, base = [], [], []
     for s in seeds:
         recs = eng.recommend([eng.seed_from_row(int(s))], RecommendOptions(count=10))
         ours.append(metrics(eng, s, [r["row"] for r in recs]))
+        recs = eng.recommend([eng.seed_from_row(int(s))], RecommendOptions(count=10, same_language=True))
+        strict.append(metrics(eng, s, [r["row"] for r in recs]))
         d = np.linalg.norm(Z - Z[s], axis=1)
         d[eng.song_keys == eng.song_keys[s]] = np.inf
         base.append(metrics(eng, s, np.argsort(d)[:10]))
 
-    print(f"{'metric':<14}{'baseline':>10}{'SoundMatch':>12}")
+    print(f"{'metric':<14}{'baseline':>10}{'SoundMatch':>12}{'+same lang':>12}")
     for k in ours[0]:
-        print(f"{k:<14}{np.mean([m[k] for m in base]):>10.3f}{np.mean([m[k] for m in ours]):>12.3f}")
+        print(f"{k:<14}{np.mean([m[k] for m in base]):>10.3f}{np.mean([m[k] for m in ours]):>12.3f}"
+              f"{np.mean([m[k] for m in strict]):>12.3f}")
 
 
 if __name__ == "__main__":

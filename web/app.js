@@ -2,18 +2,25 @@
 
 const $ = (sel) => document.querySelector(sel);
 const state = {
-  seeds: [],            // [{track_id, title, artists}]
+  mode: "song",         // "song" | "vibe"
+  seeds: [],            // [{track_id, title, artists, main_artist}]
   ratings: {},          // track_id -> "up" | "down"
   shown: new Set(),     // track_ids already shown, for "refine"
+  results: [],          // last results, for export
   activeIndex: -1,
+  deepAvailable: false,
 };
+const SAVED_KEY = "soundmatch.liked";
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 async function api(path, opts = {}) {
   const res = await fetch(path, opts);
   const body = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(body.detail?.[0]?.msg || body.detail || `Request failed (${res.status})`);
+  if (!res.ok) {
+    const d = body.detail;
+    throw new Error(Array.isArray(d) ? d[0]?.msg : d || `Request failed (${res.status})`);
+  }
   return body;
 }
 
@@ -23,6 +30,42 @@ function setStatus(text, kind = "loading") {
   el.hidden = false;
   el.className = "status" + (kind === "error" ? " error" : "");
   el.innerHTML = (kind === "loading" ? '<div class="spinner"></div>' : "") + `<span>${esc(text)}</span>`;
+}
+
+let toastTimer;
+function toast(text) {
+  const t = $("#toast");
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 2200);
+}
+
+/* ------------------------------------------------------------------ tabs */
+function setMode(mode) {
+  state.mode = mode;
+  $("#tab-song").setAttribute("aria-selected", mode === "song");
+  $("#tab-vibe").setAttribute("aria-selected", mode === "vibe");
+  $("#pane-song").hidden = mode !== "song";
+  $("#pane-vibe").hidden = mode !== "vibe";
+  $("#other").hidden = mode !== "song";
+  $("#new-artists").parentElement.hidden = mode !== "song";
+  $("#deep-wrap").hidden = !state.deepAvailable || mode === "vibe";
+  updateGo();
+}
+$("#tab-song").addEventListener("click", () => setMode("song"));
+$("#tab-vibe").addEventListener("click", () => setMode("vibe"));
+$("#vibe").addEventListener("input", updateGo);
+$("#vibe").addEventListener("keydown", (e) => { if (e.key === "Enter" && !$("#go").disabled) go(); });
+document.querySelectorAll("#examples button").forEach((b) => b.addEventListener("click", () => {
+  $("#vibe").value = b.textContent;
+  updateGo();
+  go();
+}));
+
+function updateGo() {
+  $("#go").disabled = state.mode === "song" ? state.seeds.length === 0 : $("#vibe").value.trim().length < 3;
+  $("#go").textContent = state.mode === "song" ? "Find similar songs" : "Find songs with this vibe";
 }
 
 /* ------------------------------------------------------------- search box */
@@ -79,8 +122,8 @@ function renderSeeds() {
     state.seeds.splice(+b.dataset.i, 1);
     renderSeeds();
   }));
-  $("#go").disabled = state.seeds.length === 0;
   $("#q").placeholder = state.seeds.length ? "Add another song you love (optional)…" : "e.g. Blinding Lights, Smells Like Teen Spirit, Clair de Lune…";
+  updateGo();
 }
 
 /* --------------------------------------------------------------- controls */
@@ -95,31 +138,60 @@ function options() {
     popularity: $("#pop").value,
     include_seed_artist: !$("#new-artists").checked,
     allow_explicit: !$("#clean").checked,
+    same_language: $("#same-lang").checked,
+    deep: state.deepAvailable && $("#deep").checked,
   };
 }
 
 /* ------------------------------------------------------- recommendations */
-$("#go").addEventListener("click", () => recommend(false));
+$("#go").addEventListener("click", () => go());
 $("#refine").addEventListener("click", () => recommend(true));
+
+function go() {
+  if (state.mode === "vibe") vibeSearch();
+  else recommend(false);
+}
 
 async function recommend(refine) {
   if (!state.seeds.length) return;
   if (!refine) { state.ratings = {}; state.shown = new Set(); }
   const liked = Object.keys(state.ratings).filter((k) => state.ratings[k] === "up");
   const disliked = Object.keys(state.ratings).filter((k) => state.ratings[k] === "down");
-  setStatus(refine ? "Learning from your ratings…" : "Comparing against 78,000 songs…");
+  const opts = options();
+  setStatus(refine ? "Learning from your ratings…"
+    : opts.deep ? "Comparing 78,000 songs, then listening to the best candidates…" : "Comparing against 78,000 songs…");
   try {
     const data = await api("/api/recommend", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         seeds: state.seeds.map((s) => s.track_id), liked, disliked,
-        exclude: refine ? [...state.shown] : [], ...options(),
+        exclude: refine ? [...state.shown] : [], ...opts,
       }),
     });
     setStatus(null);
-    renderSeedView(data.seeds[0], data.seeds.length > 1 ? data.seeds.slice(1) : []);
-    renderResults(data.results, refine ? liked : []);
+    renderSeedView(data.seeds[0], data.seeds.slice(1));
+    renderResults(data.results, "Songs you'll likely love");
+    updateUrl({ seeds: state.seeds.map((s) => s.track_id).join(",") });
+  } catch (err) {
+    setStatus(err.message, "error");
+  }
+}
+
+async function vibeSearch() {
+  const text = $("#vibe").value.trim();
+  state.ratings = {}; state.shown = new Set();
+  setStatus("Understanding your description and listening for matching songs… (10–30 s the first time)");
+  try {
+    const data = await api("/api/vibe", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ text, ...options() }),
+    });
+    setStatus(null);
+    renderVibeView(text, data.interpretation);
+    renderResults(data.results, "Songs with this vibe");
+    $("#refine").hidden = true;
+    updateUrl({ vibe: text });
   } catch (err) {
     setStatus(err.message, "error");
   }
@@ -130,7 +202,7 @@ $("#by-name").addEventListener("submit", async (e) => {
   e.preventDefault();
   await analyze(() => api("/api/analyze/by-name", {
     method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ title: $("#bn-title").value, artist: $("#bn-artist").value, count: +$("#count").value }),
+    body: JSON.stringify({ title: $("#bn-title").value, artist: $("#bn-artist").value, ...options() }),
   }));
 });
 $("#upload").addEventListener("submit", async (e) => {
@@ -138,6 +210,7 @@ $("#upload").addEventListener("submit", async (e) => {
   const fd = new FormData();
   fd.append("file", $("#file").files[0]);
   fd.append("count", $("#count").value);
+  fd.append("deep_listen", options().deep);
   await analyze(() => api("/api/analyze/upload", { method: "POST", body: fd }));
 });
 
@@ -148,7 +221,7 @@ async function analyze(call) {
     setStatus(null);
     state.ratings = {}; state.shown = new Set();
     renderSeedView(data.seed, []);
-    renderResults(data.results, []);
+    renderResults(data.results, "Songs you'll likely love");
     $("#refine").hidden = true;
   } catch (err) {
     setStatus(err.message, "error");
@@ -166,8 +239,8 @@ function renderSeedView(seed, extra) {
   const view = $("#seed-view");
   view.hidden = false;
   const facts = [
-    ["Tempo", `${p.tempo} BPM`], ["Key", `${p.key} <span>(${esc(p.camelot)})</span>`], ["Meter", p.time_signature],
-    ["Mood", p.mood], ["Voice", p.voice], ["Texture", p.texture], ["Loudness", `${p.loudness} dB`],
+    ["Tempo", `${p.tempo} BPM`], ["Key", `${esc(p.key)} <span>(${esc(p.camelot)})</span>`], ["Meter", esc(p.time_signature)],
+    ["Mood", esc(p.mood)], ["Voice", esc(p.voice)], ["Texture", esc(p.texture)], ["Loudness", `${p.loudness} dB`],
   ];
   view.innerHTML = `
     <div class="seed-head">
@@ -180,16 +253,30 @@ function renderSeedView(seed, extra) {
       </div>
     </div>
     <div class="facts">${facts.map(([k, v]) => `<div class="fact"><span>${k}</span><b>${v}</b></div>`).join("")}</div>
-    <div class="bars">${Object.entries(p.bars).map(([k, v]) => `
-      <div class="bar"><div class="name"><span>${BAR_LABELS[k] || k}</span><span>${Math.round(v * 100)}</span></div>
-      <div class="track"><div class="fill" style="width:${Math.round(v * 100)}%"></div></div></div>`).join("")}
-    </div>
+    <div class="bars">${Object.entries(p.bars).map(([k, v]) => bar(BAR_LABELS[k] || k, v)).join("")}</div>
     ${seed.analysis ? deepAnalysis(seed.analysis) : ""}`;
   fillCover(view.querySelector("[data-cover]"));
 }
 
+const bar = (label, v) => `
+  <div class="bar"><div class="name"><span>${esc(label)}</span><span>${Math.round(v * 100)}</span></div>
+  <div class="track"><div class="fill" style="width:${Math.round(v * 100)}%"></div></div></div>`;
+
+function renderVibeView(text, interp) {
+  const view = $("#seed-view");
+  view.hidden = false;
+  const facts = [["Genres", esc(interp.genres.join(", "))]];
+  if (interp.tempo) facts.push(["Tempo", `~${interp.tempo} BPM`]);
+  const bars = Object.entries(interp).filter(([k]) => BAR_LABELS[k]);
+  view.innerHTML = `
+    <h2>“${esc(text)}”</h2>
+    <p class="hint" style="margin-bottom:14px">How SoundMatch understood it. Results are then ranked by how well their actual audio fits your words.</p>
+    <div class="facts">${facts.map(([k, v]) => `<div class="fact"><span>${k}</span><b>${v}</b></div>`).join("")}</div>
+    ${bars.length ? `<div class="bars">${bars.map(([k, v]) => bar(BAR_LABELS[k], v)).join("")}</div>` : ""}`;
+}
+
 function deepAnalysis(a) {
-  const fmt = (v) => Array.isArray(v) ? "" : (v === null ? "–" : esc(v));
+  const fmt = (v) => (v === null ? "–" : esc(v));
   return `<div class="deep">${Object.entries(a).map(([group, vals]) => `
     <div class="group"><h4>${esc(group)}</h4><dl>
       ${Object.entries(vals).filter(([, v]) => !Array.isArray(v)).map(([k, v]) => `<dt>${esc(k.replaceAll("_", " "))}</dt><dd>${fmt(v)}</dd>`).join("")}
@@ -198,19 +285,21 @@ function deepAnalysis(a) {
     </div>`).join("")}</div>`;
 }
 
-function renderResults(results, keepLiked) {
+function renderResults(results, title) {
+  state.results = results;
   $("#results-wrap").hidden = false;
+  $("#results-title").textContent = title;
   results.forEach((r) => state.shown.add(r.track_id));
-  // Ratings on songs no longer shown are kept: they still steer the next refine.
   $("#results").innerHTML = results.map(cardHtml).join("");
   $("#results").querySelectorAll(".card").forEach((card, i) => wireCard(card, results[i]));
   updateRefine();
   $("#results-wrap").scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-const BREAKDOWN_LABELS = { sound: "Sound", genre: "Genre", tempo: "Tempo", scene: "Language/scene" };
+const BREAKDOWN_LABELS = { sound: "Sound", genre: "Genre", tempo: "Tempo", scene: "Language", deep: "Listening" };
 
 function cardHtml(r) {
+  const breakdown = Object.entries(BREAKDOWN_LABELS).filter(([k]) => r.breakdown[k] !== undefined);
   return `<article class="card" data-id="${esc(r.track_id)}">
     <div class="card-top">
       <div class="cover"><div class="cover-ph" data-cover="${esc(r.title)}|${esc(r.main_artist)}"></div>
@@ -223,9 +312,11 @@ function cardHtml(r) {
       <div class="match">${Math.round(r.match)}%<small>match</small></div>
     </div>
     <div class="why">${r.why.map((w) => `<span>${esc(w)}</span>`).join("")}</div>
-    <div class="breakdown">${Object.entries(BREAKDOWN_LABELS).map(([k, label]) => `
+    <div class="breakdown">${breakdown.map(([k, label]) => `
       <div>${label}<div class="track"><div class="fill" style="width:${r.breakdown[k]}%"></div></div></div>`).join("")}</div>
-    <div class="card-foot"><span>${esc(r.genres.slice(0, 3).join(", "))}</span>
+    <div class="card-foot">
+      <span>${esc(r.genres.slice(0, 2).join(", "))} ·
+        <a class="spotify" href="https://open.spotify.com/track/${encodeURIComponent(r.track_id)}" target="_blank" rel="noopener">Open in Spotify ↗</a></span>
       <div class="rate"><button data-r="up" aria-label="I like this">👍</button><button data-r="down" aria-label="Not for me">👎</button></div>
     </div>
   </article>`;
@@ -234,19 +325,76 @@ function cardHtml(r) {
 function wireCard(card, r) {
   card.querySelectorAll(".rate button").forEach((b) => b.addEventListener("click", () => {
     const v = b.dataset.r;
-    state.ratings[r.track_id] = state.ratings[r.track_id] === v ? undefined : v;
-    if (!state.ratings[r.track_id]) delete state.ratings[r.track_id];
-    card.classList.toggle("liked", state.ratings[r.track_id] === "up");
-    card.classList.toggle("disliked", state.ratings[r.track_id] === "down");
-    card.querySelectorAll(".rate button").forEach((x) => x.classList.toggle("on", state.ratings[r.track_id] === x.dataset.r));
+    if (state.ratings[r.track_id] === v) delete state.ratings[r.track_id];
+    else state.ratings[r.track_id] = v;
+    const now = state.ratings[r.track_id];
+    card.classList.toggle("liked", now === "up");
+    card.classList.toggle("disliked", now === "down");
+    card.querySelectorAll(".rate button").forEach((x) => x.classList.toggle("on", now === x.dataset.r));
+    if (now === "up") saveLiked(r); else removeLiked(r.track_id);
     updateRefine();
   }));
   fillCover(card.querySelector("[data-cover]"), card.querySelector(".play"));
 }
 
 function updateRefine() {
-  $("#refine").hidden = !state.seeds.length || Object.keys(state.ratings).length === 0;
+  $("#refine").hidden = state.mode !== "song" || !state.seeds.length || Object.keys(state.ratings).length === 0;
 }
+
+/* ------------------------------------------------------ export and share */
+const lineOf = (r) => `${r.title} — ${r.artists}`;
+
+async function copy(text, done) {
+  try { await navigator.clipboard.writeText(text); toast(done); } catch { prompt("Copy this:", text); }
+}
+
+$("#export").addEventListener("click", () =>
+  copy(state.results.map((r, i) => `${i + 1}. ${lineOf(r)}  https://open.spotify.com/track/${r.track_id}`).join("\n"), "List copied"));
+$("#share").addEventListener("click", () => copy(location.href, "Link copied"));
+$("#csv").addEventListener("click", () => {
+  const q = (s) => `"${String(s).replaceAll('"', '""')}"`;
+  const rows = [["title", "artists", "match", "tempo", "key", "genres", "spotify_url"],
+    ...state.results.map((r) => [r.title, r.artists, r.match, r.profile.tempo, r.profile.key,
+      r.genres.join("; "), `https://open.spotify.com/track/${r.track_id}`])];
+  const blob = new Blob([rows.map((row) => row.map(q).join(",")).join("\n")], { type: "text/csv" });
+  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: "soundmatch-playlist.csv" });
+  a.click();
+  URL.revokeObjectURL(a.href);
+});
+
+function updateUrl(params) {
+  const url = new URL(location.href);
+  url.search = new URLSearchParams(params).toString();
+  history.replaceState(null, "", url);
+}
+
+/* ---------------------------------------------------------- liked songs */
+const loadSaved = () => { try { return JSON.parse(localStorage.getItem(SAVED_KEY)) || []; } catch { return []; } };
+const storeSaved = (list) => { localStorage.setItem(SAVED_KEY, JSON.stringify(list.slice(0, 200))); renderSaved(); };
+
+function saveLiked(r) {
+  const list = loadSaved().filter((s) => s.track_id !== r.track_id);
+  list.unshift({ track_id: r.track_id, title: r.title, artists: r.artists, main_artist: r.main_artist });
+  storeSaved(list);
+}
+function removeLiked(id) { storeSaved(loadSaved().filter((s) => s.track_id !== id)); }
+
+function renderSaved() {
+  const list = loadSaved();
+  $("#saved-wrap").hidden = list.length === 0;
+  $("#saved").innerHTML = list.map((s) => `<li>${esc(s.title)} <span>— ${esc(s.artists)}</span>
+      <a class="spotify" href="https://open.spotify.com/track/${encodeURIComponent(s.track_id)}" target="_blank" rel="noopener">Spotify ↗</a>
+      <button data-id="${esc(s.track_id)}" aria-label="Remove">×</button></li>`).join("");
+  $("#saved").querySelectorAll("button").forEach((b) => b.addEventListener("click", () => removeLiked(b.dataset.id)));
+}
+$("#saved-copy").addEventListener("click", () => copy(loadSaved().map(lineOf).join("\n"), "List copied"));
+$("#saved-clear").addEventListener("click", () => { if (confirm("Clear your liked songs?")) storeSaved([]); });
+$("#saved-seed").addEventListener("click", () => {
+  setMode("song");
+  state.seeds = loadSaved().slice(0, 5);
+  renderSeeds();
+  recommend(false);
+});
 
 /* -------------------------------------------------------- covers & audio */
 const mediaCache = new Map();
@@ -272,21 +420,42 @@ async function fillCover(ph, playBtn) {
 const player = $("#player");
 let playingBtn = null;
 function togglePlay(btn, url) {
-  if (playingBtn === btn && !player.paused) {
-    player.pause();
-    return;
-  }
-  if (playingBtn) { playingBtn.textContent = "▶"; playingBtn.classList.remove("playing"); }
+  if (playingBtn === btn && !player.paused) { player.pause(); return; }
+  resetPlayBtn();
   player.src = url;
   player.play();
   playingBtn = btn;
   btn.textContent = "❚❚";
   btn.classList.add("playing");
 }
-player.addEventListener("pause", () => { if (playingBtn) { playingBtn.textContent = "▶"; playingBtn.classList.remove("playing"); } });
-player.addEventListener("ended", () => { if (playingBtn) { playingBtn.textContent = "▶"; playingBtn.classList.remove("playing"); } });
+function resetPlayBtn() { if (playingBtn) { playingBtn.textContent = "▶"; playingBtn.classList.remove("playing"); } }
+player.addEventListener("pause", resetPlayBtn);
+player.addEventListener("ended", resetPlayBtn);
 
-/* ------------------------------------------------------------------ about */
-api("/api/about").then((a) => {
-  $("#about").textContent = `${a.catalog_size.toLocaleString()} songs · ${a.genres} genres`;
-}).catch(() => {});
+/* ------------------------------------------------------------------ start */
+async function start() {
+  renderSaved();
+  try {
+    const a = await api("/api/about");
+    $("#about").textContent = `${a.catalog_size.toLocaleString()} songs · ${a.genres} genres`;
+    state.deepAvailable = a.deep_listening;
+  } catch { /* keep defaults */ }
+  if (!state.deepAvailable) $("#tab-vibe").hidden = true;
+  setMode("song");
+
+  // Restore a shared link: ?seeds=id1,id2 or ?vibe=text
+  const params = new URLSearchParams(location.search);
+  if (params.get("vibe") && state.deepAvailable) {
+    setMode("vibe");
+    $("#vibe").value = params.get("vibe");
+    updateGo();
+    vibeSearch();
+  } else if (params.get("seeds")) {
+    const ids = params.get("seeds").split(",").slice(0, 5);
+    const songs = await Promise.all(ids.map((id) => api(`/api/track/${encodeURIComponent(id)}`).catch(() => null)));
+    state.seeds = songs.filter(Boolean);
+    renderSeeds();
+    if (state.seeds.length) recommend(false);
+  }
+}
+start();

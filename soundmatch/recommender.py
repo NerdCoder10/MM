@@ -47,6 +47,15 @@ SOUND_WEIGHTS = {
     "duration": 0.25,
 }
 
+# Deep listening: how many top candidates are re-scored by sound, and how
+# much that score counts in their final match.
+DEEP_SHORTLIST = 36
+DEEP_WEIGHT = 0.4
+
+NOVELTY_GENRES = {"children", "kids", "comedy"}
+HOLIDAY_RE = (r"\b(?:christmas|xmas|jingle|santa|sleigh|rudolph|mistletoe|navidad|"
+              r"weihnacht\w*|noel|holiday|feliz navidad|silent night|snowman)\b")
+
 # Weight of each kind of similarity in the final score.
 SCORE_WEIGHTS = {
     "sound": 0.40,
@@ -67,6 +76,11 @@ class Seed:
     features: dict
     genres_affinity: np.ndarray | None = None  # soft genre vector (G,)
     scene: np.ndarray | None = None  # language / regional scene probabilities
+    # Components that carry no information for this seed (e.g. tempo for a
+    # text description that doesn't mention speed): scored neutrally.
+    neutral: frozenset = frozenset()
+    # Optional per-descriptor mask for the sound distance (1 = compare).
+    sound_mask: np.ndarray | None = None
     row: int | None = None
     weight: float = 1.0
 
@@ -79,6 +93,7 @@ class RecommendOptions:
     popularity: str = "any"  # any | popular | hidden
     allow_explicit: bool = True
     diversity: float = 0.25  # 0 = pure similarity, 1 = maximum variety
+    same_language: bool = False  # only songs from the seed's language scene
     exclude_ids: set = field(default_factory=set)
 
 
@@ -150,6 +165,8 @@ class Recommender:
         self.M_norm = self.M / self.M.sum(axis=1, keepdims=True)
         self.G = self._genre_similarity()
         self.scene = compute_scenes(df)
+        text = (df["track_name"] + " " + df["album_name"].fillna("")).str.lower()
+        self.holiday = text.str.contains(HOLIDAY_RE, regex=True).to_numpy()
 
         self._search = df["search_key"].to_numpy(dtype=str)
         self._title = df["title_key"].to_numpy()
@@ -262,7 +279,12 @@ class Recommender:
     def component_scores(self, seed: Seed) -> dict[str, np.ndarray]:
         f = seed.features
         vec = self.X[seed.row] if seed.row is not None else self.sound_vector(f)
-        d = np.linalg.norm(self.X - vec, axis=1)
+        if seed.sound_mask is None:
+            d = np.linalg.norm(self.X - vec, axis=1)
+        else:
+            m = seed.sound_mask
+            kept = float(np.sum(m * self.sound_w ** 2) / np.sum(self.sound_w ** 2))
+            d = np.linalg.norm((self.X - vec) * m, axis=1) / np.sqrt(max(kept, 1e-3))
         sound = np.exp(-np.log(2) * (d / (0.55 * self.sound_scale)) ** 2)
 
         if seed.genres_affinity is not None:
@@ -299,8 +321,11 @@ class Recommender:
             reach = np.full(len(self.df), 0.5, dtype=np.float32)
         else:
             reach = 1 - np.abs(self.pop - f["popularity"]) / 100
-        return {"sound": sound, "genre": genre, "tempo": tempo, "scene": scene,
+        comp = {"sound": sound, "genre": genre, "tempo": tempo, "scene": scene,
                 "harmony": harmony, "meter": meter, "reach": reach}
+        for k in seed.neutral:
+            comp[k] = np.full(len(self.df), 0.5, dtype=np.float32)
+        return comp
 
     def score(self, seeds: list[Seed], disliked: list[Seed] | None = None):
         total_w = sum(s.weight for s in seeds)
@@ -318,7 +343,11 @@ class Recommender:
 
     # --------------------------------------------------------------- recommend
     def recommend(self, seeds: list[Seed], opts: RecommendOptions,
-                  disliked: list[Seed] | None = None) -> list[dict]:
+                  disliked: list[Seed] | None = None, deep_fn=None,
+                  deep_weight: float | None = None) -> list[dict]:
+        """`deep_fn(rows) -> array of 0..1 (nan = unknown)` optionally scores
+        the best candidates by how they really sound next to the seed
+        (deep.py); it is blended into their match score."""
         count = int(np.clip(opts.count, 3, 15))
         final, parts = self.score(seeds, disliked)
         final = final.copy()
@@ -348,6 +377,19 @@ class Recommender:
             blocked |= np.isin(self.artist_keys, list(seed_artists))
         if not opts.allow_explicit:
             blocked |= self.explicit
+        # Holiday songs only for a holiday seed.
+        if not any(s.row is not None and self.holiday[s.row] for s in seeds):
+            blocked |= self.holiday
+        # Novelty genres (nursery rhymes, comedy) only when the seed is one.
+        seed_genres = {g for s in seeds for g in (s.features.get("genres") or [])}
+        for g in NOVELTY_GENRES - seed_genres:
+            if g in self.genres:
+                blocked |= self.M[:, self.genres.index(g)] > 0
+        if opts.same_language and seeds[0].scene is not None:
+            # Hard filter: keep songs that plausibly share the main scene.
+            main = int(np.argmax(seeds[0].scene))
+            others = np.delete(self.scene, main, axis=1).max(axis=1)
+            blocked |= (self.scene[:, main] < 0.35) | (others > self.scene[:, main] + 0.1)
         if opts.popularity == "popular":
             blocked |= self.pop < 55
         elif opts.popularity == "hidden":
@@ -357,6 +399,30 @@ class Recommender:
         pool = np.argpartition(-final, 400)[:400]
         pool = pool[np.argsort(-final[pool])]
         pool = pool[np.isfinite(final[pool])]
+
+        deep_scores: dict[int, float] = {}
+        if deep_fn is not None and pool.size:
+            # Re-score the best candidates (a few per artist at most) by sound.
+            shortlist, per = [], {}
+            for r in pool:
+                a = self.artist_keys[r]
+                if per.get(a, 0) < opts.per_artist + 1:
+                    per[a] = per.get(a, 0) + 1
+                    shortlist.append(int(r))
+                if len(shortlist) >= DEEP_SHORTLIST:
+                    break
+            sims = np.asarray(deep_fn(shortlist), dtype=np.float32)
+            for r, sim in zip(shortlist, sims):
+                if np.isfinite(sim):
+                    deep_scores[r] = float(sim)
+                    w = DEEP_WEIGHT if deep_weight is None else deep_weight
+                    final[r] = (1 - w) * final[r] + w * sim
+                else:
+                    # No audio to compare: keep it but rank it a bit lower.
+                    final[r] -= 0.02
+            if len(deep_scores) >= count:
+                pool = np.array(shortlist)
+                pool = pool[np.argsort(-final[pool])]
 
         # Maximal marginal relevance with an artist cap.
         lam = 1 - 0.5 * float(np.clip(opts.diversity, 0, 1))
@@ -388,7 +454,11 @@ class Recommender:
             info = self.song_info(i)
             info["match"] = round(float(final[i]) * 100, 1)
             info["breakdown"] = {k: round(float(parts[k][i]) * 100) for k in SCORE_WEIGHTS}
-            info["why"] = self.explain(seeds[0].features, i, parts)
+            info["why"] = self.explain(seeds[0].features, i, parts, seeds[0].neutral)
+            if i in deep_scores:
+                info["breakdown"]["deep"] = round(deep_scores[i] * 100)
+                if deep_scores[i] >= 0.75:
+                    info["why"] = ["Sounds alike (neural listening)"] + info["why"][:3]
             results.append(info)
         return results
 
@@ -408,7 +478,7 @@ class Recommender:
             "profile": profile(r.to_dict()),
         }
 
-    def explain(self, seed: dict, row: int, parts: dict) -> list[str]:
+    def explain(self, seed: dict, row: int, parts: dict, neutral: frozenset = frozenset()) -> list[str]:
         r = self.df.iloc[row]
         out: list[tuple[float, str]] = []
         sg = set(seed.get("genres") or [])
@@ -418,7 +488,9 @@ class Recommender:
         elif parts["genre"][row] > 0.6:
             out.append((0.6, f"Related genre ({', '.join(r['genres'][:2])})"))
         t1, t2 = max(float(seed["tempo"]), 1.0), max(float(r["tempo"]), 1.0)
-        if abs(t1 - t2) / t1 < 0.04:
+        if "tempo" in neutral:
+            pass
+        elif abs(t1 - t2) / t1 < 0.04:
             out.append((0.8, f"Same tempo (~{round(t2)} BPM)"))
         elif abs(t1 - 2 * t2) / t1 < 0.05 or abs(2 * t1 - t2) / t1 < 0.05:
             out.append((0.5, f"Half/double-time groove ({round(t2)} BPM)"))

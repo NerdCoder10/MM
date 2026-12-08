@@ -9,18 +9,38 @@
 <body>
   <header class="top">
     <div class="brand"><span class="logo" aria-hidden="true"></span>SoundMatch</div>
-    <p class="tagline">Type a song you love. Get songs that share its rhythm, mood, voice and sound.</p>
+    <p class="tagline">Type a song you love, or describe a vibe. Get songs that share its rhythm, mood, voice and sound.</p>
   </header>
 
   <main>
     <section class="panel search-panel">
-      <label for="q" class="label">Song you love</label>
-      <div class="search-wrap">
-        <input id="q" type="search" autocomplete="off" placeholder="e.g. Blinding Lights, Smells Like Teen Spirit, Clair de Lune…">
-        <ul id="suggest" class="suggest" role="listbox" hidden></ul>
+      <div class="tabs" role="tablist">
+        <button role="tab" class="tab" id="tab-song" aria-selected="true">From songs you love</button>
+        <button role="tab" class="tab" id="tab-vibe" aria-selected="false">Describe a vibe</button>
       </div>
-      <div id="seeds" class="seeds"></div>
-      <p class="hint" id="seed-hint">Tip: add up to 5 songs you love. More songs give a more accurate match.</p>
+
+      <div id="pane-song">
+        <label for="q" class="label">Song you love</label>
+        <div class="search-wrap">
+          <input id="q" type="search" autocomplete="off" placeholder="e.g. Blinding Lights, Smells Like Teen Spirit, Clair de Lune…">
+          <ul id="suggest" class="suggest" role="listbox" hidden></ul>
+        </div>
+        <div id="seeds" class="seeds"></div>
+        <p class="hint">Tip: add up to 5 songs you love. More songs give a more accurate match.</p>
+      </div>
+
+      <div id="pane-vibe" hidden>
+        <label for="vibe" class="label">Describe what you want to hear</label>
+        <input id="vibe" type="search" autocomplete="off" maxlength="300"
+               placeholder="e.g. sad acoustic song with female vocals">
+        <div class="examples" id="examples">
+          <button>chill lo-fi beats to study to</button>
+          <button>90s grunge with angry vocals</button>
+          <button>happy summer pop to dance to</button>
+          <button>peaceful piano for sleeping</button>
+          <button>high energy workout rap</button>
+        </div>
+      </div>
 
       <div class="controls">
         <div class="control">
@@ -40,18 +60,24 @@
           </select>
         </div>
         <div class="control toggles">
+          <label><input type="checkbox" id="same-lang" checked> Same language only</label>
           <label><input type="checkbox" id="new-artists"> Only other artists</label>
           <label><input type="checkbox" id="clean"> No explicit songs</label>
         </div>
       </div>
+      <label class="deep-toggle" id="deep-wrap" hidden>
+        <input type="checkbox" id="deep" checked>
+        <span><b>Deep listening</b>: a neural network compares how the songs actually sound (voice, instruments, production).
+        More accurate. The first search for a song takes 10–20 s.</span>
+      </label>
       <button id="go" class="primary" disabled>Find similar songs</button>
 
-      <details class="other">
+      <details class="other" id="other">
         <summary>Song not found? Analyze its audio instead</summary>
         <div class="other-body">
           <form id="by-name" class="row">
-            <input id="bn-title" placeholder="Song title" required>
-            <input id="bn-artist" placeholder="Artist (optional)">
+            <input id="bn-title" placeholder="Song title" required maxlength="200">
+            <input id="bn-artist" placeholder="Artist (optional)" maxlength="200">
             <button class="secondary">Analyze preview</button>
           </form>
           <form id="upload" class="row">
@@ -69,11 +95,28 @@
 
     <section id="results-wrap" hidden>
       <div class="results-head">
-        <h2>Songs you'll likely love</h2>
-        <button id="refine" class="secondary" hidden>Refine with my 👍 / 👎</button>
+        <h2 id="results-title">Songs you'll likely love</h2>
+        <div class="actions">
+          <button id="refine" class="secondary" hidden>Refine with my 👍 / 👎</button>
+          <button id="share" class="secondary">Copy link</button>
+          <button id="export" class="secondary">Copy list</button>
+          <button id="csv" class="secondary">Download CSV</button>
+        </div>
       </div>
-      <p class="hint">Rate songs with 👍 or 👎 and press <b>Refine</b>. SoundMatch learns what you liked and adjusts.</p>
+      <p class="hint">Rate songs with 👍 or 👎 and press <b>Refine</b>. SoundMatch learns what you liked and adjusts. 👍 songs are saved below.</p>
       <div id="results" class="results"></div>
+    </section>
+
+    <section id="saved-wrap" class="panel" hidden>
+      <div class="results-head">
+        <h2>Your liked songs</h2>
+        <div class="actions">
+          <button id="saved-seed" class="secondary">Find more like these</button>
+          <button id="saved-copy" class="secondary">Copy list</button>
+          <button id="saved-clear" class="secondary">Clear</button>
+        </div>
+      </div>
+      <ol id="saved" class="saved"></ol>
     </section>
   </main>
 
@@ -81,6 +124,7 @@
     <span id="about"></span>
     · Previews and cover art from Deezer · Song descriptors from the open Spotify Tracks Dataset
   </footer>
+  <div id="toast" class="toast" hidden></div>
   <audio id="player"></audio>
   <script src="/static/app.js"></script>
 </body>

@@ -51,6 +51,17 @@ SOUTH_ASIAN_WORDS = {
     "jind", "jhanjar", "ishqa", "mitran", "yaariyan", "nachle", "bulleya",
     "tujh", "raabta", "ghar", "jaaneman", "deewana", "deewani", "mohabbatein",
 }
+# Name parts common among South Asian artists (checked in the artist field).
+SOUTH_ASIAN_NAMES = {
+    "singh", "sandhu", "dhillon", "gill", "sidhu", "kaur", "kumar", "sharma",
+    "arijit", "ghoshal", "pritam", "badshah", "raftaar", "diljit", "dosanjh",
+    "grewal", "aujla", "randhawa", "dhaliwal", "kapoor", "chauhan", "mangeshkar",
+    "rafi", "rahman", "kakkar", "nautiyal", "aslam", "raval", "bagchi", "tandon",
+    "mithoon", "harrdy", "sukhbir", "jassi", "brar", "bhullar", "moosewala",
+    "khehra", "virk", "sekhon", "chahal", "bains", "pannu", "atwal", "mehra",
+    "reshammiya", "nigam", "sonu", "shreya", "kishore", "lata", "asha", "bhosle",
+    "sukhwinder", "anirudh", "ravichander", "ilaiyaraaja", "devi", "sid sriram",
+}
 
 
 def _genre_scene(genres: list[str]) -> np.ndarray:
@@ -103,7 +114,11 @@ def compute_scenes(df: pd.DataFrame) -> np.ndarray:
     many = artists.map(lambda lst: counts.get(lst[0], 0)).to_numpy() >= 3
     sa = SCENE_NAMES.index("south-asian")
     title_words = df["track_name"].str.lower().str.findall(r"[a-z]+")
-    lexicon_hit = title_words.map(lambda ws: len(SOUTH_ASIAN_WORDS & set(ws)) > 0).to_numpy()
+    artist_words = df["artists"].str.lower().str.findall(r"[a-z]+")
+    lexicon_hit = (
+        title_words.map(lambda ws: len(SOUTH_ASIAN_WORDS & set(ws)) > 0)
+        | artist_words.map(lambda ws: len(SOUTH_ASIAN_NAMES & set(ws)) > 0)
+    ).to_numpy()
     label = np.where(lexicon_hit & (label == 0), sa, label)
     train = (confident | lexicon_hit) & ((label != 0) | many)
 
