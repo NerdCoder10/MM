@@ -150,6 +150,17 @@ def artist_related(name: str) -> dict | None:
             "related": [a["name"] for a in rel.get("data", [])]}
 
 
+def artist_top_titles(artist_id: int, limit: int = 100) -> list[str] | None:
+    """Titles of an artist's most played tracks on Deezer (None on error)."""
+    try:
+        data = _get_json(f"{ARTIST_API}{int(artist_id)}/top?limit={limit}")
+    except Exception:
+        return None
+    if data.get("error"):
+        return None
+    return [t.get("title", "") for t in data.get("data", [])]
+
+
 def search_tracks(query: str, limit: int = 8) -> list[dict]:
     """Free-text song search (for songs outside the catalog). Cached briefly."""
     key = ("search", query, limit)

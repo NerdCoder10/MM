@@ -89,6 +89,9 @@ class Seed:
     sound_mask: np.ndarray | None = None
     row: int | None = None
     weight: float = 1.0
+    # For a song whose artist isn't in the catalog: artists their fans also
+    # like (from Deezer), used like the catalog's own listener links.
+    related: tuple = ()
 
 
 @dataclass
@@ -175,9 +178,10 @@ class Recommender:
         self._origin_mask = np.isin(self.genres, list(ORIGIN_GENRES))
         self.scene = compute_scenes(df)
         self.deep_index = None  # set by the server when a deep index exists
-        from .related import Related
+        from .related import Related, propagate_scenes
 
         self.related = Related(df)  # listener links; empty until built
+        self.scene = propagate_scenes(self)
         text = (df["track_name"] + " " + df["album_name"].fillna("")).str.lower()
         self.holiday = text.str.contains(HOLIDAY_RE, regex=True).to_numpy()
 
@@ -246,14 +250,22 @@ class Recommender:
         rel = getattr(self, "related", None)
         if rel is None or not rel.available:
             return None
-        ids = rel.artist_ids(self.df.at[row, "artist_list"])
-        linked = np.zeros(rel.adj.shape[0], dtype=np.float32)
-        for i in ids:
-            linked[rel.adj[i].indices] = 1
-        if not linked.any():
-            return None
-        songs = np.flatnonzero(np.asarray(rel.song_artists @ linked).ravel() > 0)
-        votes = (self.M[songs] > 0)[:, ~self._origin_mask].sum(axis=0).astype(np.float32)
+        linked = set()
+        for i in rel.artist_ids(self.df.at[row, "artist_list"]):
+            linked.update(rel.adj[i].indices.tolist())
+        songs = self._songs_by_artist_ids(linked)
+        return self._style_from_songs(songs) if songs.size else None
+
+    def _songs_by_artist_ids(self, ids) -> np.ndarray:
+        rel = self.related
+        mask = np.zeros(rel.adj.shape[0], dtype=np.float32)
+        mask[list(ids)] = 1
+        return np.flatnonzero(np.asarray(rel.song_artists @ mask).ravel() > 0)
+
+    def _style_from_songs(self, songs: np.ndarray, weights: np.ndarray | None = None) -> np.ndarray | None:
+        """Soft genre affinity from a vote among songs' style tags."""
+        tags = (self.M[songs] > 0)[:, ~self._origin_mask].astype(np.float32)
+        votes = tags.sum(axis=0) if weights is None else weights @ tags
         if votes.sum() == 0:
             return None
         full = np.zeros(len(self.genres), dtype=np.float32)
@@ -314,23 +326,45 @@ class Recommender:
         v = np.array([raw[k] for k in self.sound_names], dtype=np.float32)
         return ((v - self.sound_mean) / self.sound_std) * self.sound_w
 
-    def seed_from_features(self, f: dict, weight: float = 1.0, artist: str | None = None) -> Seed:
-        """Seed from analysed audio. If the artist is in the catalog, their
-        genres and language scene are used; otherwise both are inferred from
-        the songs that sound closest, and genre counts for less."""
+    def seed_from_features(self, f: dict, weight: float = 1.0, artist: str | None = None,
+                           related: list[str] | None = None, deep_vec: np.ndarray | None = None) -> Seed:
+        """Seed from analysed audio. Genre and language scene come from the
+        best source available:
+          1. the artist's own songs, if the artist is in the catalog;
+          2. the songs of artists their fans also like (`related`, from
+             Deezer), for artists outside the catalog;
+          3. the songs that sound most alike to the neural model (`deep_vec`)
+             for genre, with a neutral-ish scene;
+          4. the songs closest on the audio descriptors (weakest)."""
         vec = self.sound_vector(f)
         rows = np.flatnonzero(self._artist == normalize(artist)) if artist else np.array([], int)
+        rel = getattr(self, "related", None)
+        linked = rel.artist_ids(related or []) if rel is not None else []
+        linked_songs = self._songs_by_artist_ids(linked) if len(linked) >= 3 else np.array([], int)
         if rows.size:
             aff = np.mean([self.genre_affinity_for_row(r) for r in rows], axis=0)
             aff = aff / (aff.max() + 1e-9)
             scene = self.scene[rows].mean(axis=0)
             f = {**f, "genres": sorted({g for r in rows for g in self.df.at[r, "genres"]})}
+        elif linked_songs.size and (style := self._style_from_songs(linked_songs)) is not None:
+            aff = style / (style.max() + 1e-9)
+            scene = self.scene[linked_songs].mean(axis=0)
         else:
-            aff = 0.5 + 0.5 * self.genre_affinity_from_neighbours(vec)
+            idx = self.deep_index
+            style = None
+            if deep_vec is not None and idx is not None and idx.has.sum() >= 1000:
+                sims = idx.vec @ deep_vec
+                sims[~idx.has] = -1
+                nn = np.argpartition(-sims, 50)[:50]
+                style = self._style_from_songs(nn, weights=np.clip(sims[nn], 0, None))
+            if style is not None:
+                aff = 0.25 + 0.75 * style / (style.max() + 1e-9)
+            else:
+                aff = 0.5 + 0.5 * self.genre_affinity_from_neighbours(vec)
             # Language unknown: lean on "international", keep scene neutral-ish.
             scene = 0.5 * self.scene[self.neighbours(vec)].mean(axis=0)
             scene[0] += 0.5
-        return Seed(features=f, genres_affinity=aff, scene=scene, weight=weight)
+        return Seed(features=f, genres_affinity=aff, scene=scene, weight=weight, related=tuple(related or ()))
 
     # ------------------------------------------------------------------ scoring
     def component_scores(self, seed: Seed) -> dict[str, np.ndarray]:
@@ -419,7 +453,8 @@ class Recommender:
         # lift, so seeds without listener data rank as before.
         fans = None
         if fw > 0 and self.related is not None and self.related.available:
-            fans = self.related.scores(self._seed_artist_names(seeds), holdout=opts.fans_holdout)
+            fans = self.related.scores(self._seed_artist_names(seeds), holdout=opts.fans_holdout,
+                                       extra=[a for sd in seeds for a in sd.related])
         if fans is not None:
             parts["fans"] = fans
             # Move a linked song part of the way towards a perfect score.

@@ -22,6 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+import scipy.stats
 
 SR = 22050
 NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -117,8 +118,14 @@ def analyze_signal(y: np.ndarray, sr: int = SR) -> AudioAnalysis:
 
     # ---------------------------------------------------------------- rhythm
     onset_env = librosa.onset.onset_strength(S=librosa.amplitude_to_db(stft), sr=sr, hop_length=hop)
-    tempo, beats = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr, hop_length=hop)
-    tempo = float(np.atleast_1d(tempo)[0])
+    tempo_beat, beats = librosa.beat.beat_track(onset_envelope=onset_env, sr=sr, hop_length=hop)
+    tempo_beat = float(np.atleast_1d(tempo_beat)[0])
+    # The beat tracker's default prior pulls estimates towards 120 BPM. A
+    # flat prior over 40-220 BPM agreed with the catalog's tempos for 85% of
+    # 160 test previews, against 69%. (tempo_beat is kept: the calibration
+    # models were trained on it.)
+    tempo = float(librosa.feature.tempo(onset_envelope=onset_env, sr=sr, hop_length=hop,
+                                        prior=scipy.stats.uniform(40, 180))[0])
     beat_times = librosa.frames_to_time(beats, sr=sr, hop_length=hop)
     ibi = np.diff(beat_times)
     beat_regularity = float(1 - np.clip(np.std(ibi) / np.mean(ibi), 0, 1)) if len(ibi) > 2 else 0.0
@@ -217,6 +224,7 @@ def analyze_signal(y: np.ndarray, sr: int = SR) -> AudioAnalysis:
 
     raw: dict[str, float] = {
         "tempo": tempo,
+        "tempo_beat": tempo_beat,
         "beat_strength": beat_strength,
         "beat_regularity": beat_regularity,
         "pulse_clarity": pulse_clarity,

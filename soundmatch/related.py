@@ -33,8 +33,8 @@ class Related:
         rows, cols = [], []
         for a, entry in data.items():
             i = self.index.get(a)
-            if i is None or not entry:
-                continue
+            if i is None or not entry or entry.get("mismatch"):
+                continue  # not found, or a different artist with the same name
             for b in entry.get("related", []):
                 j = self.index.get(normalize(b))
                 if j is not None and j != i:
@@ -47,7 +47,7 @@ class Related:
         self.adj = self._symmetric(self.out)
         self.has_list = np.zeros(n, dtype=bool)
         for a, entry in data.items():
-            if a in self.index and entry:
+            if a in self.index and entry and not entry.get("mismatch"):
                 self.has_list[self.index[a]] = True
         self.covered = np.asarray(self.adj.sum(axis=1)).ravel() > 0
         # Songs x artists (every credited artist).
@@ -73,13 +73,15 @@ class Related:
         """Whether there are listener links for any of these artists."""
         return any(self.covered[i] for i in self.artist_ids(names))
 
-    def scores(self, seed_artists, holdout: bool = False) -> np.ndarray | None:
+    def scores(self, seed_artists, holdout: bool = False, extra=()) -> np.ndarray | None:
         """Per song, 0..1: 1 = an artist fans of the seed artists also like,
         TWO_HOP = liked by fans of those, 0 = no link. None if the seed
         artists have no links at all.
 
         holdout: ignore the seed artists' own related lists, using only links
-        from other artists (to evaluate honestly against those lists)."""
+        from other artists (to evaluate honestly against those lists).
+        extra: artists linked directly to the seed by other means (Deezer's
+        list for a seed artist who is not in the catalog)."""
         ids = self.artist_ids(seed_artists)
         adj = self.adj
         if holdout:
@@ -87,14 +89,58 @@ class Related:
             for i in ids:
                 out.rows[i], out.data[i] = [], []
             adj = self._symmetric(out.tocsr())
-        if not ids or not any(adj[i].nnz for i in ids):
+        extra_ids = self.artist_ids(extra)
+        if not extra_ids and (not ids or not any(adj[i].nnz for i in ids)):
             return None
         v = np.zeros(adj.shape[0], dtype=np.float32)
         v[ids] = 1
         direct = np.asarray(adj @ v).ravel() > 0
+        direct[extra_ids] = True
         two = np.asarray(adj @ direct.astype(np.float32)).ravel() > 0
         artist_score = np.where(direct, 1.0, np.where(two, TWO_HOP, 0.0)).astype(np.float32)
         artist_score[ids] = 1.0  # the seed artists themselves
         # A song gets the best score among its credited artists.
         m = self.song_artists.multiply(artist_score[None, :]).tocsr()
         return np.asarray(m.max(axis=1).todense()).ravel().astype(np.float32)
+
+
+def doubtful_artists(eng, threshold: float = 0.6) -> list[str]:
+    """Artists whose genres differ from those of their listed related
+    artists: often a different artist with the same name on Deezer."""
+    rel = eng.related
+    sa = rel.song_artists.tocsc()
+    cnt = np.asarray(sa.sum(axis=0)).ravel()
+    tags = (eng.M > 0).astype(np.float32)
+    art = (sa.T @ tags) / np.maximum(cnt, 1)[:, None]
+    deg = np.asarray(rel.out.sum(axis=1)).ravel()
+    nb = (rel.out @ art) / np.maximum(deg, 1)[:, None]
+    a, b = art @ eng.G, nb @ eng.G
+    c = (a * b).sum(1) / (np.linalg.norm(a, axis=1) * np.linalg.norm(b, axis=1) + 1e-9)
+    names = {i: n for n, i in rel.index.items()}
+    return [names[i] for i in np.flatnonzero((deg >= 3) & (c < threshold))]
+
+
+def propagate_scenes(eng, min_links: int = 5, share: float = 0.6) -> np.ndarray:
+    """Fix languages with listener links. Many regional artists are only
+    tagged "pop" or "rock", so the language model calls them international;
+    but if most artists their fans play sing in one regional language, they
+    very likely do too (aiko, Bizarrap, Prateek Kuhad). Returns the updated
+    song x scene matrix; only artists with their own (not mismatched) list
+    and enough links are moved."""
+    rel = eng.related
+    scene = eng.scene.copy()
+    if not rel.available:
+        return scene
+    sa = rel.song_artists.tocsc()
+    cnt = np.asarray(sa.sum(axis=0)).ravel()
+    art_scene = (sa.T @ scene) / np.maximum(cnt, 1)[:, None]
+    deg = np.asarray(rel.adj.sum(axis=1)).ravel()
+    nb = (rel.adj @ art_scene) / np.maximum(deg, 1)[:, None]
+    move = rel.has_list & (deg >= min_links) & (art_scene[:, 0] >= 0.5) & (nb[:, 1:].max(axis=1) >= share)
+    if not move.any():
+        return scene
+    # Songs whose main (first-credited) artist moves.
+    first = np.array([rel.index.get(normalize(lst[0]), -1) for lst in eng.df["artist_list"]])
+    rows = np.flatnonzero((first >= 0) & move[np.maximum(first, 0)])
+    scene[rows] = 0.4 * scene[rows] + 0.6 * nb[first[rows]]
+    return scene / scene.sum(axis=1, keepdims=True)

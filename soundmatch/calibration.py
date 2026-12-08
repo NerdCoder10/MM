@@ -105,7 +105,9 @@ def predict(raw: dict) -> tuple[dict, str]:
     if model is None:
         est, method = heuristic(raw), "heuristic"
     else:
-        x = np.array([[raw.get(c[2:], 0.0) for c in model["features"]]])
+        # The models were trained on the beat tracker's tempo (see analyzer.py).
+        inputs = {**raw, "tempo": raw.get("tempo_beat", raw.get("tempo", 0.0))}
+        x = np.array([[inputs.get(c[2:], 0.0) for c in model["features"]]])
         x = np.nan_to_num(x)
         est = {t: float(m.predict(x)[0]) for t, m in model["models"].items()}
         method = "calibrated"

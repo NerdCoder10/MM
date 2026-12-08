@@ -48,3 +48,37 @@ def test_recommender_lifts_fan_favourites(tmp_path, monkeypatch):
     assert pos < 9
     assert lifted[pos]["breakdown"]["fans"] == 100
     assert "Fans of your song's artist like this artist" in lifted[pos]["why"]
+
+
+def test_mismatch_entries_are_ignored(tmp_path):
+    path = tmp_path / "rel.json"
+    path.write_text(json.dumps({"a": {"related": ["B"], "mismatch": True}, "c": {"related": ["D"]}}))
+    r = Related(_catalog(), path)
+    assert r.scores(["A"]) is None  # A's list was a different artist with the same name
+    assert r.scores(["C"]) is not None
+
+
+def test_outside_artist_links(tmp_path):
+    """An artist outside the catalog brings their own Deezer list."""
+    path = tmp_path / "rel.json"
+    path.write_text(json.dumps({"b": {"related": ["D"]}}))
+    r = Related(_catalog(), path)
+    s = r.scores(["Someone New"], extra=["B"])
+    assert np.allclose(s, [0, 1, 0, TWO_HOP, 1, 0])
+
+
+def test_languages_follow_listener_links(tmp_path):
+    from types import SimpleNamespace
+
+    from soundmatch.related import propagate_scenes
+
+    df = pd.DataFrame({"artist_list": [["X"]] + [[f"J{i}"] for i in range(6)]})
+    path = tmp_path / "rel.json"
+    path.write_text(json.dumps({"x": {"related": [f"J{i}" for i in range(6)]}}))
+    scene = np.zeros((7, 3), dtype=np.float32)
+    scene[0, 0] = 1  # X: tagged international
+    scene[1:, 2] = 1  # J*: a regional scene
+    eng = SimpleNamespace(related=Related(df, path), scene=scene, df=df)
+    out = propagate_scenes(eng)
+    assert out[0].argmax() == 2
+    assert np.allclose(out[1:], scene[1:])

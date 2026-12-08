@@ -72,7 +72,7 @@ SOUTH_ASIAN_NAMES = {
     "darshan", "armaan", "amaal", "sachet", "parampara", "palak", "muchhal",
 }
 # Whole artist names whose parts are too common elsewhere to use alone.
-SOUTH_ASIAN_ARTISTS = {"mc stan", "mc square", "kr$na", "divine", "dino james", "naezy", "dee mc"}
+SOUTH_ASIAN_ARTISTS = {"mc stan", "mc square", "anupam roy", "kr$na", "divine", "dino james", "naezy", "dee mc"}
 
 
 def _genre_scene(genres: list[str]) -> np.ndarray:
