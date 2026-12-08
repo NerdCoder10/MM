@@ -97,6 +97,31 @@ def search(q: str, limit: int = 8):
     return engine().search(q[:200], limit=max(1, min(limit, 20)))
 
 
+@app.get("/api/search/outside")
+def search_outside(q: str, limit: int = 5):
+    """Songs that are not in the catalog, found on Deezer. Choosing one makes
+    SoundMatch listen to its preview (see /api/analyze/by-name)."""
+    from .catalog import base_title, normalize
+
+    q = q.strip()[:200]
+    if len(q) < 3:
+        return []
+    eng = engine()
+    out = []
+    for hit in deezer.search_tracks(q, limit=max(1, min(limit, 10)) + 3):
+        title, artist = base_title(hit["title"] or ""), normalize(hit["artist"] or "")
+        in_catalog = any(
+            base_title(c["title"]) == title and artist in normalize(c["artists"])
+            for c in eng.search(f"{hit['title']} {hit['artist']}", limit=3)
+        )
+        if not in_catalog:
+            out.append({"deezer_id": hit["id"], "title": hit["title"], "artists": hit["artist"],
+                        "cover": hit["cover"], "popular": hit.get("rank", 0) >= 400_000})
+        if len(out) >= limit:
+            break
+    return out
+
+
 @app.get("/api/track/{track_id}")
 def track(track_id: str):
     rows = _rows([track_id])
@@ -297,14 +322,20 @@ def analyze_upload(file: UploadFile = File(...), count: int = Form(10), deep_lis
 
 
 class PreviewRequest(Filters):
-    title: str = Field(..., min_length=1, max_length=200)
+    title: str = Field("", max_length=200)
     artist: str = Field("", max_length=200)
+    deezer_id: int | None = Field(None, ge=1)  # from /api/search/outside
 
 
 @app.post("/api/analyze/by-name")
 def analyze_by_name(req: PreviewRequest):
     """For songs outside the catalog: analyse their 30 s preview audio."""
-    hit = deezer.lookup(req.title, req.artist or None)
+    if req.deezer_id:
+        hit = deezer.track(req.deezer_id)
+    elif req.title.strip():
+        hit = deezer.lookup(req.title, req.artist or None)
+    else:
+        raise HTTPException(422, "Give a song title.")
     if not hit:
         raise HTTPException(404, "Couldn't find audio for that song. Try uploading the file instead.")
     want_deep = req.deep and DEEP_ENABLED

@@ -90,20 +90,66 @@ $("#q").addEventListener("keydown", (e) => {
 });
 document.addEventListener("click", (e) => { if (!e.target.closest(".search-wrap")) $("#suggest").hidden = true; });
 
+let searchSeq = 0;
 async function runSearch() {
   const q = $("#q").value.trim();
   const list = $("#suggest");
+  const seq = ++searchSeq;
   if (q.length < 2) { list.hidden = true; return; }
   let hits = [];
   try { hits = await api(`/api/search?q=${encodeURIComponent(q)}`); } catch { /* ignore */ }
+  if (seq !== searchSeq) return;  // a newer search is under way
+  renderSuggest(hits, null, q);
+  // Songs outside the catalog (newer releases etc.) come from Deezer: slower,
+  // so they are added below once they arrive.
+  if (q.length < 3) return;
+  let outside = [];
+  try { outside = await api(`/api/search/outside?q=${encodeURIComponent(q)}&limit=${hits.length >= 5 ? 3 : 5}`); } catch { /* ignore */ }
+  if (seq !== searchSeq) return;
+  renderSuggest(hits, outside, q);
+}
+
+const normTitle = (t) => String(t).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+function renderSuggest(hits, outside, q) {
+  const list = $("#suggest");
   state.activeIndex = -1;
-  list.innerHTML = hits.length
-    ? hits.map((h) => `<li data-id="${esc(h.track_id)}" role="option">
-        <div><div class="s-title">${esc(h.title)}</div><div class="s-artist">${esc(h.artists)}</div></div>
-        <div class="s-genre">${esc(h.genres.slice(0, 2).join(", "))}</div></li>`).join("")
-    : `<li class="empty">No match in the catalog. Use "Analyze its audio instead" below.</li>`;
+  const catalogHtml = hits.map((h) => `<li data-id="${esc(h.track_id)}" role="option">
+      <div><div class="s-title">${esc(h.title)}</div><div class="s-artist">${esc(h.artists)}</div></div>
+      <div class="s-genre">${esc(h.genres.slice(0, 2).join(", "))}</div></li>`).join("");
+  let html = catalogHtml;
+  if (outside && outside.length) {
+    const outsideHtml = `<li class="s-head">Not in the catalog yet: SoundMatch will listen to it (a few seconds)</li>` +
+      outside.map((h) => `<li data-id="dz:${esc(h.deezer_id)}" role="option" class="outside">
+      <div class="s-row">${h.cover ? `<img src="${esc(h.cover)}" alt="" loading="lazy">` : ""}
+        <div><div class="s-title">${esc(h.title)}</div><div class="s-artist">${esc(h.artists)}</div></div></div>
+      <div class="s-genre">listen</div></li>`).join("");
+    // A hit song outside the catalog goes first, unless the catalog has a
+    // well-known song whose title matches what was typed.
+    const nq = normTitle(q);
+    const strongCatalog = hits.some((h) => h.popularity >= 40 && normTitle(h.title).startsWith(nq));
+    const outsideFirst = outside[0].popular && !strongCatalog;
+    html = outsideFirst
+      ? outsideHtml + (hits.length ? `<li class="s-head">In the catalog</li>` + catalogHtml : "")
+      : catalogHtml + outsideHtml;
+  } else if (!hits.length) {
+    html = outside === null
+      ? `<li class="empty">Searching more songs…</li>`
+      : `<li class="empty">No match found. Try "Analyze its audio instead" below.</li>`;
+  }
+  list.innerHTML = html;
   list.hidden = false;
-  list.querySelectorAll("li[data-id]").forEach((li, i) => li.addEventListener("click", () => addSeed(hits[i])));
+  list.querySelectorAll("li[data-id]").forEach((li) => li.addEventListener("click", () => {
+    const id = li.dataset.id;
+    if (id.startsWith("dz:")) {
+      const h = outside.find((o) => `dz:${o.deezer_id}` === id);
+      $("#suggest").hidden = true;
+      $("#q").value = "";
+      analyzeOutside(h);
+    } else {
+      addSeed(hits.find((o) => o.track_id === id));
+    }
+  }));
 }
 
 function addSeed(song) {
@@ -214,8 +260,15 @@ $("#upload").addEventListener("submit", async (e) => {
   await analyze(() => api("/api/analyze/upload", { method: "POST", body: fd }));
 });
 
-async function analyze(call) {
-  setStatus("Listening to the audio: rhythm, pitch, voice, timbre… (10–30 s)");
+function analyzeOutside(h) {
+  return analyze(() => api("/api/analyze/by-name", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ deezer_id: h.deezer_id, ...options() }),
+  }), `Listening to “${h.title}”: rhythm, pitch, voice, timbre…`);
+}
+
+async function analyze(call, message) {
+  setStatus(message || "Listening to the audio: rhythm, pitch, voice, timbre…");
   try {
     const data = await call();
     setStatus(null);
@@ -318,7 +371,8 @@ function cardHtml(r) {
       <div>${label}<div class="track"><div class="fill" style="width:${r.breakdown[k]}%"></div></div></div>`).join("")}</div>
     <div class="card-foot">
       <span>${esc(r.genres.slice(0, 2).join(", "))} ·
-        <a class="spotify" href="https://open.spotify.com/track/${encodeURIComponent(r.track_id)}" target="_blank" rel="noopener">Open in Spotify ↗</a></span>
+        <a class="spotify" href="https://open.spotify.com/track/${encodeURIComponent(r.track_id)}" target="_blank" rel="noopener">Open in Spotify ↗</a>
+        · <button class="more-like link">More like this</button></span>
       <div class="rate"><button data-r="up" aria-label="I like this">👍</button><button data-r="down" aria-label="Not for me">👎</button></div>
     </div>
   </article>`;
@@ -336,6 +390,14 @@ function wireCard(card, r) {
     if (now === "up") saveLiked(r); else removeLiked(r.track_id);
     updateRefine();
   }));
+  card.querySelector(".more-like").addEventListener("click", () => {
+    // Start a new search from this song.
+    setMode("song");
+    state.seeds = [{ track_id: r.track_id, title: r.title, artists: r.artists, main_artist: r.main_artist }];
+    renderSeeds();
+    window.scrollTo({ top: 0, behavior: "smooth" });
+    recommend(false);
+  });
   fillCover(card.querySelector("[data-cover]"));
   const play = card.querySelector(".play");
   play.addEventListener("click", async () => {

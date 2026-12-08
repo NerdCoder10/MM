@@ -67,7 +67,19 @@ def _load():
         import joblib
 
         _model = joblib.load(MODEL_PATH)
+        # One song at a time: starting worker processes costs far more
+        # than predicting in this one.
+        for m in _model["models"].values():
+            _set_single_job(m)
     return _model
+
+
+def _set_single_job(obj) -> None:
+    """Set n_jobs=1 on a model and any models nested inside it."""
+    if hasattr(obj, "n_jobs"):
+        obj.n_jobs = 1
+    for _, step in getattr(obj, "steps", []):  # Pipeline
+        _set_single_job(step)
 
 
 def heuristic(raw: dict) -> dict:

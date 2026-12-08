@@ -126,6 +126,47 @@ def _lookup(title: str, artist: str | None) -> dict | None:
     return None
 
 
+def search_tracks(query: str, limit: int = 8) -> list[dict]:
+    """Free-text song search (for songs outside the catalog). Cached briefly."""
+    key = ("search", query, limit)
+    hit = _CACHE.get(key)
+    if hit and time.time() - hit[0] < _TTL:
+        return hit[1]
+    try:
+        data = _get_json(f"{API}?{urllib.parse.urlencode({'q': query, 'limit': limit * 2})}", timeout=5.0)
+    except Exception:
+        return []
+    out, seen = [], set()
+    for h in data.get("data", []):
+        packed = _pack(h)
+        ident = (base_title(packed["title"] or ""), normalize(packed["artist"] or ""))
+        if not packed["preview"] or ident in seen:
+            continue  # no audio to analyse, or another version of the same song
+        seen.add(ident)
+        out.append(packed)
+        if len(out) >= limit:
+            break
+    if len(_CACHE) > 5000:
+        _CACHE.clear()
+    _CACHE[key] = (time.time(), out)
+    return out
+
+
+def track(deezer_id: int) -> dict | None:
+    """One Deezer track by id, with a fresh preview link. Cached briefly."""
+    key = ("track", int(deezer_id))
+    hit = _CACHE.get(key)
+    if hit and time.time() - hit[0] < _TTL:
+        return hit[1]
+    try:
+        data = _get_json(f"{TRACK_API}{int(deezer_id)}")
+    except Exception:
+        return None  # network trouble: don't cache
+    result = None if data.get("error") or not data.get("preview") else _pack(data)
+    _CACHE[key] = (time.time(), result)
+    return result
+
+
 def _pack(hit: dict) -> dict:
     return {
         "id": hit.get("id"),
@@ -135,6 +176,7 @@ def _pack(hit: dict) -> dict:
         "preview": hit.get("preview"),
         "cover": hit.get("album", {}).get("cover_medium"),
         "link": hit.get("link"),
+        "rank": hit.get("rank") or 0,  # Deezer popularity; hit songs are ~400k+
     }
 
 

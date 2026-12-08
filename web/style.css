@@ -152,3 +152,10 @@ footer { color: var(--muted); font-size: 12px; text-align: center; padding: 20px
   .tabs { width: 100%; }
   .tab { flex: 1; }
 }
+
+.suggest li.s-head { cursor: default; font-size: .78rem; color: var(--muted); padding-top: .6rem; border-top: 1px solid var(--line); }
+.suggest li.s-head:hover { background: none; }
+.suggest .s-row { display: flex; gap: .6rem; align-items: center; }
+.suggest .s-row img { width: 34px; height: 34px; border-radius: 4px; object-fit: cover; }
+button.link { background: none; border: 0; padding: 0; color: inherit; font: inherit; text-decoration: underline; cursor: pointer; }
+button.link:hover { color: var(--text, #fff); }

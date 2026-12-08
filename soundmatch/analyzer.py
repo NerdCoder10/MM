@@ -75,6 +75,36 @@ def estimate_key(chroma_mean: np.ndarray) -> tuple[int, int, float]:
     return best[0], best[1], confidence
 
 
+def _nn_median(S: np.ndarray, width: int, rows: np.ndarray) -> np.ndarray:
+    """librosa.decompose.nn_filter(S, aggregate=np.median, metric="cosine",
+    width=width)[rows], computed with matrix products instead of a sparse
+    graph: same result, several times faster.
+
+    Like librosa: take each frame's k + 2*width most similar frames, drop
+    those closer than `width` in time, keep at most k (lowest indices first).
+    """
+    t = S.shape[1]
+    k = int(2 * np.ceil(np.sqrt(t - 2 * width + 1)))
+    m = min(t - 1, k + 2 * width)
+    F = S / np.maximum(np.linalg.norm(S, axis=0, keepdims=True), 1e-12)
+    sim = F.T @ F
+    np.fill_diagonal(sim, -np.inf)
+    cand = np.argpartition(-sim, m - 1, axis=1)[:, :m]
+    cand.sort(axis=1)
+    far = np.abs(cand - np.arange(t)[:, None]) >= width
+    keep = far & (np.cumsum(far, axis=1) <= k)
+    counts = keep.sum(axis=1)
+    sub = S[rows]
+    out = np.empty((sub.shape[0], t), dtype=S.dtype)
+    for c in np.unique(counts):  # frames with the same number of neighbours
+        r = np.where(counts == c)[0]
+        if c == 0:
+            out[:, r] = sub[:, r]
+        else:
+            out[:, r] = np.median(sub[:, cand[r][keep[r]].reshape(len(r), c)], axis=2)
+    return out
+
+
 def analyze_signal(y: np.ndarray, sr: int = SR) -> AudioAnalysis:
     librosa = _lazy_librosa()
     duration = len(y) / sr
@@ -146,15 +176,15 @@ def analyze_signal(y: np.ndarray, sr: int = SR) -> AudioAnalysis:
 
     # ----------------------------------------------------------------- voice
     # REPET-SIM style separation: repeating background vs. varying foreground.
-    s_filter = librosa.decompose.nn_filter(
-        stft, aggregate=np.median, metric="cosine",
-        width=int(librosa.time_to_frames(2, sr=sr, hop_length=hop)),
-    )
-    s_filter = np.minimum(stft, s_filter)
-    mask_fg = librosa.util.softmask(stft - s_filter, 10 * s_filter, power=2)
     freqs = librosa.fft_frequencies(sr=sr, n_fft=2048)
     band = (freqs >= 250) & (freqs <= 4000)
-    fg_band = (mask_fg[band] * power[band]).sum()
+    width = int(librosa.time_to_frames(2, sr=sr, hop_length=hop))
+    if stft.shape[1] > 2 * width + 2:
+        s_filter = np.minimum(stft[band], _nn_median(stft, width, band))
+        mask_fg = librosa.util.softmask(stft[band] - s_filter, 10 * s_filter, power=2)
+        fg_band = (mask_fg * power[band]).sum()
+    else:  # too short to find repetitions
+        fg_band = 0.0
     vocal_presence = float(fg_band / (power[band].sum() + 1e-9))
 
     # ------------------------------------------------------------- timbre/tone

@@ -45,7 +45,7 @@ docker run -p 8000:8000 -v soundmatch-cache:/app/data/deep_cache soundmatch   # 
 | Catalog | `soundmatch/catalog.py` | 78,029 songs in 114 genres from the open [Spotify Tracks Dataset](https://huggingface.co/datasets/maharshipandya/spotify-tracks-dataset) (BSD licence). |
 | Language / scene | `soundmatch/scene.py` | Infers each song's language or regional scene from titles, artist names and genres. The "Same language only" filter (on by default) uses it. |
 | Recommender | `soundmatch/recommender.py` | Scores every song on sound, genre affinity, tempo (half/double time aware), language, harmonic key compatibility (Camelot wheel), meter and popularity tier. It then re-ranks for variety: one song per artist, no other versions of your song, no near-duplicates, and no Christmas, children's or comedy tracks unless your song is one. Each result says *why* it matched. |
-| Website | `web/`, `soundmatch/server.py` | Song search with autocomplete. Blend up to 5 seed songs, or describe a vibe. Filters, cover art and 30 s previews. 👍/👎 refinement, saved liked songs, shareable links, copy list / CSV export and Open in Spotify. For songs not in the catalog, analyse the preview by name or upload an audio file. |
+| Website | `web/`, `soundmatch/server.py` | Song search with autocomplete that also finds songs outside the catalog (newer releases, via Deezer): pick one and SoundMatch listens to its preview. Blend up to 5 seed songs, or describe a vibe. "More like this" on any result starts a new search from it. Filters, cover art and 30 s previews. 👍/👎 refinement, saved liked songs, shareable links, copy list / CSV export and Open in Spotify. For songs not in the catalog, analyse the preview by name or upload an audio file. |
 
 ## Accuracy
 
@@ -67,7 +67,8 @@ With deep listening on (measured on seeds that have audio in the index), results
 - `GET /api/search?q=` searches the catalog. `GET /api/track/{id}` returns one song.
 - `POST /api/recommend` takes `{seeds: [track_id], liked, disliked, exclude, count, per_artist, include_seed_artist, popularity, allow_explicit, diversity, same_language, deep}`
 - `POST /api/vibe` takes `{text, count, …filters}`
-- `POST /api/analyze/by-name` takes `{title, artist, count, deep}` and analyses the song's 30 s preview
+- `GET /api/search/outside?q=` finds songs that are not in the catalog (Deezer), each with a `deezer_id`
+- `POST /api/analyze/by-name` takes `{title, artist}` or `{deezer_id}`, plus `count`, `deep` and the other filters, and analyses the song's 30 s preview
 - `POST /api/analyze/upload` takes a multipart `file`, `count` and `deep_listen`
 - `GET /api/preview/{track_id}` returns a fresh 30 s preview link (Deezer links expire)
 - `GET /api/media?title=&artist=` returns cover art and a preview URL for a song outside the catalog
@@ -75,7 +76,7 @@ With deep listening on (measured on seeds that have audio in the index), results
 
 Settings (environment variables): `SOUNDMATCH_DEEP=0` turns off deep listening. `SOUNDMATCH_HEAVY_SLOTS` sets how many audio analyses run at once (default 2). `SOUNDMATCH_TORCH_THREADS` limits the CPU threads the neural model uses.
 
-Analysing a song outside the catalog takes a few seconds the first time; the result is cached in `data/analysis_cache/`, so asking again is instant.
+Analysing a song outside the catalog takes about 3 seconds the first time; the result is cached in `data/analysis_cache/`, so asking again takes under 0.1 s.
 
 ## Maintenance
 

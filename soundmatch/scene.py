@@ -50,6 +50,8 @@ SOUTH_ASIAN_WORDS = {
     "tumhe", "saath", "rang", "barsaat", "dilbar", "sapna", "sapne", "pind",
     "jind", "jhanjar", "ishqa", "mitran", "yaariyan", "nachle", "bulleya",
     "tujh", "raabta", "ghar", "jaaneman", "deewana", "deewani", "mohabbatein",
+    "bhai", "desi", "mahadev", "bholenath", "bhole", "jai", "ram", "bapu", "chhora",
+    "chhori", "haryanvi", "gaana", "mitra", "sohna", "kithe",
 }
 # Name parts common among South Asian artists (checked in the artist field).
 SOUTH_ASIAN_NAMES = {
@@ -70,7 +72,7 @@ SOUTH_ASIAN_NAMES = {
     "darshan", "armaan", "amaal", "sachet", "parampara", "palak", "muchhal",
 }
 # Whole artist names whose parts are too common elsewhere to use alone.
-SOUTH_ASIAN_ARTISTS = {"mc stan", "kr$na", "divine", "dino james"}
+SOUTH_ASIAN_ARTISTS = {"mc stan", "mc square", "kr$na", "divine", "dino james", "naezy", "dee mc"}
 
 
 def _genre_scene(genres: list[str]) -> np.ndarray:
