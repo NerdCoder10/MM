@@ -4,10 +4,13 @@
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import shutil
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager, contextmanager
 from functools import lru_cache
 
@@ -17,9 +20,10 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from . import ROOT, calibration, deep, deezer
+from . import DATA_DIR, ROOT, calibration, deep, deezer
 from .analyzer import analyze_file
 from .catalog import load_catalog
+from .index import DeepIndex
 from .recommender import Recommender, RecommendOptions, profile
 
 WEB = ROOT / "web"
@@ -43,12 +47,39 @@ def heavy_slot():
 
 @lru_cache(maxsize=1)
 def engine() -> Recommender:
-    return Recommender(load_catalog())
+    eng = Recommender(load_catalog())
+    if DEEP_ENABLED:
+        eng.deep_index = DeepIndex(eng.df["track_id"].to_numpy())
+    return eng
+
+
+def deep_index() -> DeepIndex | None:
+    idx = engine().deep_index
+    if idx is not None:
+        idx.reload()  # cheap; picks up new shards at most once a minute
+    return idx
+
+
+def _warm_analyzer() -> None:
+    from .analyzer import SR, analyze_signal
+
+    t = np.arange(SR * 4) / SR
+    try:
+        analyze_signal((0.3 * np.sin(2 * np.pi * 220 * t)).astype(np.float32))
+    except Exception:
+        pass
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    engine()  # build/load the catalog before taking requests
+    engine()  # build/load the catalog and deep index before taking requests
+    # Warm up slow first-time work in the background: the neural model, and
+    # the audio analyser's compiled code (otherwise the first analysis is slow).
+    if DEEP_ENABLED:
+        from . import vibe
+
+        threading.Thread(target=lambda: (deep.warm(), vibe.warm(engine())), daemon=True).start()
+    threading.Thread(target=_warm_analyzer, daemon=True).start()
     yield
 
 
@@ -115,13 +146,41 @@ def _track_tuples(rows: list[int]) -> list[tuple[str, str, str]]:
     return [(df.at[r, "track_id"], df.at[r, "track_name"], df.at[r, "main_artist"]) for r in rows]
 
 
-def _audio_match_fn(target: np.ndarray):
-    """deep_fn comparing candidates' audio with a target embedding."""
-    def fn(rows: list[int]) -> list[float]:
-        info = _track_tuples(rows)
-        emb = deep.embed_tracks(info)
-        return [deep.similarity(target, emb[t[0]]) if t[0] in emb else np.nan for t in info]
-    return fn
+def _vectors(rows: list[int]) -> dict[int, np.ndarray]:
+    """Deep embeddings for catalog rows: from the index, or computed now
+    (and remembered) for songs the index doesn't have yet."""
+    idx = deep_index()
+    out = {r: idx.vec[r] for r in rows if idx.has[r]}
+    missing = [r for r in rows if r not in out and not idx.known[r]]
+    if missing:
+        with heavy_slot():
+            emb = deep.embed_tracks(_track_tuples(missing))
+        for r, t in zip(missing, _track_tuples(missing)):
+            if t[0] in emb:
+                idx.add(r, emb[t[0]])
+                out[r] = emb[t[0]]
+    return out
+
+
+def _deep_all(target: np.ndarray) -> np.ndarray:
+    """Sound-alike score of every catalog song vs. a target embedding."""
+    idx = deep_index()
+    sims = deep.similarity_array(idx.vec @ target).astype(np.float32)
+    sims[~idx.has] = np.nan
+    return sims
+
+
+def _taste_vector(pos: list[tuple[int, float]], neg: list[int]) -> np.ndarray | None:
+    """Weighted mean of liked songs' embeddings, pushed away from disliked ones."""
+    vecs = _vectors([r for r, _ in pos] + neg)
+    p = [(vecs[r], w) for r, w in pos if r in vecs]
+    if not p:
+        return None
+    target = np.average(np.vstack([v for v, _ in p]), axis=0, weights=[w for _, w in p])
+    n = [vecs[r] for r in neg if r in vecs]
+    if n:
+        target = target - 0.3 * np.mean(n, axis=0)
+    return target / (np.linalg.norm(target) + 1e-9)
 
 
 @app.post("/api/recommend")
@@ -136,20 +195,30 @@ def recommend(req: RecommendRequest):
     disliked = [eng.seed_from_row(r) for r in disliked_rows]
     opts = _options(req, set(req.exclude) | set(req.liked) | set(req.disliked))
 
-    deep_used = False
+    target = None
     if req.deep and DEEP_ENABLED:
-        with heavy_slot():
-            emb = deep.embed_tracks(_track_tuples(seed_rows + liked_rows))
-            vecs = [emb[t] for t in req.seeds + req.liked if t in emb]
-            weights = [1.0 if t in req.seeds else 0.5 for t in req.seeds + req.liked if t in emb]
-            if vecs:
-                target = np.average(np.vstack(vecs), axis=0, weights=weights)
-                target /= np.linalg.norm(target) + 1e-9
-                results = eng.recommend(seeds, opts, disliked=disliked, deep_fn=_audio_match_fn(target))
-                deep_used = True
-    if not deep_used:
+        target = _taste_vector([(r, 1.0) for r in seed_rows] + [(r, 0.5) for r in liked_rows], disliked_rows)
+    if target is not None:
+        results = eng.recommend(seeds, opts, disliked=disliked, deep_all=_deep_all(target))
+    else:
         results = eng.recommend(seeds, opts, disliked=disliked)
-    return {"seeds": [eng.song_info(r) for r in seed_rows], "results": results, "deep": deep_used}
+    return {"seeds": [eng.song_info(r) for r in seed_rows], "results": results, "deep": target is not None}
+
+
+@app.get("/api/preview/{track_id}")
+def preview(track_id: str):
+    """A fresh preview link for a catalog song (links expire after a while)."""
+    rows = _rows([track_id])
+    if not rows:
+        raise HTTPException(404, "Song not found in the catalog.")
+    idx = engine().deep_index
+    if idx is not None and idx.deezer_id[rows[0]] > 0:
+        url = deezer.preview_for(int(idx.deezer_id[rows[0]]))
+        if url:
+            return {"preview": url}
+    t = _track_tuples(rows)[0]
+    hit = deezer.lookup(t[1], t[2])
+    return {"preview": hit.get("preview") if hit else None, "cover": hit.get("cover") if hit else None}
 
 
 @app.get("/api/media")
@@ -158,26 +227,50 @@ def media(title: str, artist: str = ""):
     return hit or {}
 
 
-def _analysis_response(path: str, filters: Filters, label: dict, artist: str | None = None):
-    eng = engine()
-    with heavy_slot():
+ANALYSIS_CACHE = DATA_DIR / "analysis_cache"
+
+
+def _analyse(key: str, path: str | None, want_deep: bool):
+    """Listen to a song: descriptors (analyzer.py) and, in parallel, the deep
+    embedding. Results are cached by `key` (Deezer id or file hash), so a song
+    is only ever analysed once."""
+    cache = ANALYSIS_CACHE / f"{hashlib.sha1(key.encode()).hexdigest()}.json"
+    if cache.exists():
+        d = json.loads(cache.read_text())
+        if d["target"] is not None or not want_deep:
+            return d["raw"], d["report"], (np.array(d["target"], dtype=np.float32) if d["target"] else None)
+    if path is None:
+        return None
+    with heavy_slot(), ThreadPoolExecutor(2) as pool:
+        emb = pool.submit(deep.embed_file, path) if want_deep else None
         try:
-            analysis = analyze_file(path)
+            analysis = analyze_file(path, max_seconds=60.0)
         except Exception as exc:  # undecodable / silent / too short
             raise HTTPException(422, f"Could not analyse this audio: {exc}") from exc
-        feats, method = calibration.features_from_analysis(analysis.raw)
-        seed = eng.seed_from_features(feats, artist=artist)
-        deep_fn = None
-        if filters.deep and DEEP_ENABLED:
-            deep_fn = _audio_match_fn(deep.embed_file(path))
-        results = eng.recommend([seed], _options(filters), deep_fn=deep_fn)
+        try:
+            target = emb.result() if emb else None
+        except Exception:
+            target = None
+    ANALYSIS_CACHE.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps({"raw": analysis.raw, "report": analysis.report,
+                                 "target": target.tolist() if target is not None else None}))
+    return analysis.raw, analysis.report, target
+
+
+def _analysis_response(analysed, filters: Filters, label: dict, artist: str | None = None):
+    eng = engine()
+    raw, report, target = analysed
+    feats, method = calibration.features_from_analysis(raw)
+    seed = eng.seed_from_features(feats, artist=artist)
+    use_deep = filters.deep and DEEP_ENABLED and target is not None
+    results = eng.recommend([seed], _options(filters), deep_all=_deep_all(target) if use_deep else None)
     nearest_genres = seed.features.get("genres") or [
         eng.genres[i] for i in seed.genres_affinity.argsort()[::-1][:3]]
     return {
-        "seed": {**label, "profile": profile(feats), "genres": nearest_genres, "analysis": analysis.report,
+        "seed": {**label, "profile": profile(feats), "genres": nearest_genres, "analysis": report,
                  "estimate_method": method},
         "results": results,
-        "deep": deep_fn is not None,
+        "deep": use_deep,
     }
 
 
@@ -185,6 +278,7 @@ def _analysis_response(path: str, filters: Filters, label: dict, artist: str | N
 def analyze_upload(file: UploadFile = File(...), count: int = Form(10), deep_listen: bool = Form(False)):
     filters = Filters(count=max(3, min(15, count)), deep=deep_listen, same_language=False)
     suffix = os.path.splitext(file.filename or "")[1][:8] or ".audio"
+    digest = hashlib.sha1()
     with tempfile.NamedTemporaryFile(suffix=suffix, delete=False) as tmp:
         size = 0
         while chunk := file.file.read(1 << 20):
@@ -193,9 +287,11 @@ def analyze_upload(file: UploadFile = File(...), count: int = Form(10), deep_lis
                 tmp.close()
                 os.unlink(tmp.name)
                 raise HTTPException(413, "File too large (40 MB max).")
+            digest.update(chunk)
             tmp.write(chunk)
     try:
-        return _analysis_response(tmp.name, filters, {"title": file.filename, "artists": "Uploaded audio"})
+        analysed = _analyse(f"upload:{digest.hexdigest()}", tmp.name, filters.deep and DEEP_ENABLED)
+        return _analysis_response(analysed, filters, {"title": file.filename, "artists": "Uploaded audio"})
     finally:
         os.unlink(tmp.name)
 
@@ -211,13 +307,18 @@ def analyze_by_name(req: PreviewRequest):
     hit = deezer.lookup(req.title, req.artist or None)
     if not hit:
         raise HTTPException(404, "Couldn't find audio for that song. Try uploading the file instead.")
-    path = deezer.download_preview(hit["preview"])
-    try:
-        return _analysis_response(path, req, {
-            "title": hit["title"], "artists": hit["artist"], "cover": hit["cover"], "preview": hit["preview"],
-        }, artist=hit["artist"])
-    finally:
-        os.unlink(path)
+    want_deep = req.deep and DEEP_ENABLED
+    key = f"deezer:{hit['id']}"
+    analysed = _analyse(key, None, want_deep)  # cached: no download needed
+    if analysed is None:
+        path = deezer.download_preview(hit["preview"])
+        try:
+            analysed = _analyse(key, path, want_deep)
+        finally:
+            os.unlink(path)
+    return _analysis_response(analysed, req, {
+        "title": hit["title"], "artists": hit["artist"], "cover": hit["cover"], "preview": hit["preview"],
+    }, artist=hit["artist"])
 
 
 class VibeRequest(Filters):
@@ -233,10 +334,21 @@ def vibe_search(req: VibeRequest):
     from . import vibe
 
     eng = engine()
-    with heavy_slot():
-        seed, readable, q = vibe.interpret(req.text, eng)
-        opts = _options(req, set(req.exclude))
-        results = eng.recommend([seed], opts, deep_fn=vibe.text_match_fn(eng, q), deep_weight=0.3)
+    seed, readable, q = vibe.interpret(req.text, eng)
+    opts = _options(req, set(req.exclude))
+    # Genres the user named ("rap", "grunge") are a firm requirement.
+    opts.min_genre = 0.7 if seed.features.get("genres_named") else 0.0
+    idx = deep_index()
+    if idx.has.sum() >= 1000:
+        # Instant: match the words against every pre-computed song.
+        # Descriptions are vaguer than a song, so the words' audio match
+        # re-ranks a wider shortlist.
+        results = eng.recommend([seed], opts, deep_all=vibe.text_scores_all(idx, q), deep_weight=0.35,
+                                deep_pool=1500)
+    else:
+        # No index yet: listen to the best candidates now (slower).
+        with heavy_slot():
+            results = eng.recommend([seed], opts, deep_fn=vibe.text_match_fn(eng, q), deep_weight=0.3)
     return {"interpretation": readable, "results": results, "deep": True}
 
 
@@ -249,4 +361,5 @@ def about():
         "calibration": calibration.report(),
         "ffmpeg": shutil.which("ffmpeg") is not None,
         "deep_listening": DEEP_ENABLED,
+        "deep_index_coverage": round(eng.deep_index.coverage, 4) if eng.deep_index is not None else 0,
     }

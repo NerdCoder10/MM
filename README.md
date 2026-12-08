@@ -16,14 +16,22 @@ Open http://localhost:8000. The first start downloads the song catalog (20 MB) a
 ```bash
 pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -r requirements-deep.txt
-python scripts/warm_deep_cache.py --top 3000   # optional: makes first searches fast
 ```
+
+**Every search is instant** (about 0.1–0.3 s) because deep-listening data for the catalog is computed ahead of time and stored in `data/deep_index.npz` (8-bit embeddings, Deezer ids and cover-art ids). A search is then one matrix product, and cover art needs no API call. To build or extend the index yourself (resumable; about 4 hours for the full catalog on 3 CPU cores):
+
+```bash
+python scripts/build_deep_index.py               # crawl previews in popularity order, embed them
+python scripts/build_deep_index.py --consolidate # merge shards into data/deep_index.npz
+```
+
+The server picks up new shards while the crawl runs, so you can use it during the build. A song missing from the index is embedded on demand the first time (a few seconds) and cached.
 
 **Docker** (everything included):
 
 ```bash
 docker build -t soundmatch .                # add --build-arg DEEP=0 for a light image without deep listening
-docker run -p 8000:8000 -v soundmatch-cache:/app/data/deep_cache soundmatch
+docker run -p 8000:8000 -v soundmatch-cache:/app/data/deep_cache soundmatch   # data/deep_index.npz is baked into the image
 ```
 
 ## What it does
@@ -31,7 +39,7 @@ docker run -p 8000:8000 -v soundmatch-cache:/app/data/deep_cache soundmatch
 | Piece | File | What it does |
 |---|---|---|
 | Audio analyser | `soundmatch/analyzer.py` | Listens to raw audio. **Rhythm:** tempo, beat strength and regularity, pulse clarity, onset density, meter, swing. **Pitch:** key and mode, melody centre and range, pitch steadiness. **Voice:** vocal presence, voiced fraction. **Tone:** MFCC timbre, brightness, noisiness, spectral contrast, harmonic vs. percussive balance, bass weight. **Energy:** loudness, dynamic range, energy curve. |
-| Deep listening | `soundmatch/deep.py` | A neural network trained on audio paired with descriptions ([CLAP](https://huggingface.co/laion/clap-htsat-unfused)). It turns a song into an embedding that captures voice, instruments, production and mood. The best candidates are re-ranked by how they actually sound next to your song. Embeddings are cached, so each song is processed once. |
+| Deep listening | `soundmatch/deep.py`, `soundmatch/index.py` | A neural network trained on audio paired with descriptions ([CLAP](https://huggingface.co/laion/clap-htsat-unfused), 8-bit quantised for speed). It turns a song into an embedding that captures voice, instruments, production and mood. The top 300 candidates are re-ranked by how they actually sound next to your song; the neural score counts more when tempo and genre also agree, so it can't pull in a song that only shares a texture. Embeddings for the catalog are pre-computed (see above). |
 | Vibe search | `soundmatch/vibe.py` | Turns a description ("90s grunge with angry vocals") into genres, energy, mood, tempo and so on, shortlists songs, then ranks them by how well their audio matches your words. |
 | Calibration | `soundmatch/calibration.py` | Translates raw audio measurements into the catalog's descriptors (energy, valence, danceability…). It was trained on 614 songs. See `data/calibration_report.json`. |
 | Catalog | `soundmatch/catalog.py` | 78,029 songs in 114 genres from the open [Spotify Tracks Dataset](https://huggingface.co/datasets/maharshipandya/spotify-tracks-dataset) (BSD licence). |
@@ -50,7 +58,7 @@ docker run -p 8000:8000 -v soundmatch-cache:/app/data/deep_cache soundmatch
 | results at a matching tempo | 79% | **85%** | 84% |
 | distinct artists in 10 results | 9.6 | **10** | **10** |
 
-Deep listening isn't in this table, because it needs audio for every candidate. In spot checks it removed out-of-place picks; for example, Nirvana now returns Stone Temple Pilots and Weezer instead of a Spanish-language rock song.
+With deep listening on (measured on seeds that have audio in the index), results that sound alike to the neural model went from 84% to 87% and tempo matches from 70% to 81%, while genre matches dropped from 89% to 84%: deep listening sometimes picks a song from a neighbouring genre that sounds closer. In spot checks it removed out-of-place picks; for example, Nirvana returns Stone Temple Pilots and Weezer instead of a Spanish-language rock song.
 
 **What no system can do:** guarantee that you'll like *every* result. Taste depends on lyrics, memories, and artists you already know, and audio doesn't capture those. Three things get you closest: add 2–5 songs you love as seeds, keep deep listening on, and rate results with 👍/👎, then press **Refine**.
 
@@ -61,17 +69,20 @@ Deep listening isn't in this table, because it needs audio for every candidate. 
 - `POST /api/vibe` takes `{text, count, …filters}`
 - `POST /api/analyze/by-name` takes `{title, artist, count, deep}` and analyses the song's 30 s preview
 - `POST /api/analyze/upload` takes a multipart `file`, `count` and `deep_listen`
-- `GET /api/media?title=&artist=` returns cover art and a preview URL
-- `GET /api/about` returns catalog size, calibration accuracy and whether deep listening is available
+- `GET /api/preview/{track_id}` returns a fresh 30 s preview link (Deezer links expire)
+- `GET /api/media?title=&artist=` returns cover art and a preview URL for a song outside the catalog
+- `GET /api/about` returns catalog size, calibration accuracy, whether deep listening is available and how much of the catalog the index covers
 
-Settings (environment variables): `SOUNDMATCH_DEEP=0` turns off deep listening. `SOUNDMATCH_HEAVY_SLOTS` sets how many audio analyses run at once (default 2).
+Settings (environment variables): `SOUNDMATCH_DEEP=0` turns off deep listening. `SOUNDMATCH_HEAVY_SLOTS` sets how many audio analyses run at once (default 2). `SOUNDMATCH_TORCH_THREADS` limits the CPU threads the neural model uses.
+
+Analysing a song outside the catalog takes a few seconds the first time; the result is cached in `data/analysis_cache/`, so asking again is instant.
 
 ## Maintenance
 
 ```bash
 python scripts/collect_calibration.py --per-genre 6   # gather more training audio (~20 min)
 python scripts/train_calibration.py                   # retrain the audio → descriptor models
-python scripts/warm_deep_cache.py --top 3000          # pre-compute deep-listening embeddings
+python scripts/build_deep_index.py --consolidate     # extend the deep-listening index
 python scripts/evaluate.py                            # quality check
 python -m pytest tests
 ```

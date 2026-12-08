@@ -159,7 +159,7 @@ async function recommend(refine) {
   const disliked = Object.keys(state.ratings).filter((k) => state.ratings[k] === "down");
   const opts = options();
   setStatus(refine ? "Learning from your ratings…"
-    : opts.deep ? "Comparing 78,000 songs, then listening to the best candidates…" : "Comparing against 78,000 songs…");
+    : "Comparing against 78,000 songs…");
   try {
     const data = await api("/api/recommend", {
       method: "POST",
@@ -181,7 +181,7 @@ async function recommend(refine) {
 async function vibeSearch() {
   const text = $("#vibe").value.trim();
   state.ratings = {}; state.shown = new Set();
-  setStatus("Understanding your description and listening for matching songs… (10–30 s the first time)");
+  setStatus("Understanding your description…");
   try {
     const data = await api("/api/vibe", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -302,8 +302,10 @@ function cardHtml(r) {
   const breakdown = Object.entries(BREAKDOWN_LABELS).filter(([k]) => r.breakdown[k] !== undefined);
   return `<article class="card" data-id="${esc(r.track_id)}">
     <div class="card-top">
-      <div class="cover"><div class="cover-ph" data-cover="${esc(r.title)}|${esc(r.main_artist)}"></div>
-        <button class="play" disabled aria-label="Play preview">▶</button></div>
+      <div class="cover">${r.cover
+        ? `<img src="${esc(r.cover)}" alt="" loading="lazy">`
+        : `<div class="cover-ph" data-cover="${esc(r.title)}|${esc(r.main_artist)}"></div>`}
+        <button class="play" aria-label="Play preview">▶</button></div>
       <div class="meta">
         <div class="title" title="${esc(r.title)}">${esc(r.title)}${r.explicit ? " 🅴" : ""}</div>
         <div class="artist">${esc(r.artists)}</div>
@@ -334,7 +336,17 @@ function wireCard(card, r) {
     if (now === "up") saveLiked(r); else removeLiked(r.track_id);
     updateRefine();
   }));
-  fillCover(card.querySelector("[data-cover]"), card.querySelector(".play"));
+  fillCover(card.querySelector("[data-cover]"));
+  const play = card.querySelector(".play");
+  play.addEventListener("click", async () => {
+    // Preview links expire, so ask for a fresh one only when needed.
+    if (!play.dataset.url) {
+      const m = await api(`/api/preview/${encodeURIComponent(r.track_id)}`).catch(() => ({}));
+      if (!m.preview) { play.disabled = true; toast("No preview available for this song"); return; }
+      play.dataset.url = m.preview;
+    }
+    togglePlay(play, play.dataset.url);
+  });
 }
 
 function updateRefine() {
@@ -398,7 +410,7 @@ $("#saved-seed").addEventListener("click", () => {
 
 /* -------------------------------------------------------- covers & audio */
 const mediaCache = new Map();
-async function fillCover(ph, playBtn) {
+async function fillCover(ph) {
   if (!ph) return;
   const [title, artist] = ph.dataset.cover.split("|");
   const key = ph.dataset.cover;
@@ -410,10 +422,6 @@ async function fillCover(ph, playBtn) {
     const img = new Image();
     img.src = m.cover; img.alt = ""; img.loading = "lazy";
     ph.replaceWith(img);
-  }
-  if (playBtn && m.preview) {
-    playBtn.disabled = false;
-    playBtn.addEventListener("click", () => togglePlay(playBtn, m.preview));
   }
 }
 

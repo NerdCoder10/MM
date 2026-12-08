@@ -60,8 +60,17 @@ SOUTH_ASIAN_NAMES = {
     "mithoon", "harrdy", "sukhbir", "jassi", "brar", "bhullar", "moosewala",
     "khehra", "virk", "sekhon", "chahal", "bains", "pannu", "atwal", "mehra",
     "reshammiya", "nigam", "sonu", "shreya", "kishore", "lata", "asha", "bhosle",
-    "sukhwinder", "anirudh", "ravichander", "ilaiyaraaja", "devi", "sid sriram",
+    "sukhwinder", "anirudh", "ravichander", "ilaiyaraaja", "devi", "sriram",
+    "carryminati", "emiway", "bantai", "krsna", "ikka", "seedhe", "maut", "dhanush",
+    "yuvan", "shankar", "raja", "vijay", "thaman", "sanjith", "hegde", "mangli",
+    "chinmayi", "shaan", "kumaar", "tanishk", "javed", "vishal", "shekhar", "neeti",
+    "mohan", "papon", "salim", "sulaiman", "rahat", "fateh", "nusrat", "jubin",
+    "aulakh", "multani", "bohemia", "shubh", "gurinder", "babbu",
+    "arjan", "ammy", "garry", "nawab", "talwiinder", "hanumankind",
+    "darshan", "armaan", "amaal", "sachet", "parampara", "palak", "muchhal",
 }
+# Whole artist names whose parts are too common elsewhere to use alone.
+SOUTH_ASIAN_ARTISTS = {"mc stan", "kr$na", "divine", "dino james"}
 
 
 def _genre_scene(genres: list[str]) -> np.ndarray:
@@ -115,9 +124,11 @@ def compute_scenes(df: pd.DataFrame) -> np.ndarray:
     sa = SCENE_NAMES.index("south-asian")
     title_words = df["track_name"].str.lower().str.findall(r"[a-z]+")
     artist_words = df["artists"].str.lower().str.findall(r"[a-z]+")
+    full_names = df["artist_list"].map(lambda lst: any(a.lower() in SOUTH_ASIAN_ARTISTS for a in lst))
     lexicon_hit = (
         title_words.map(lambda ws: len(SOUTH_ASIAN_WORDS & set(ws)) > 0)
         | artist_words.map(lambda ws: len(SOUTH_ASIAN_NAMES & set(ws)) > 0)
+        | full_names
     ).to_numpy()
     label = np.where(lexicon_hit & (label == 0), sa, label)
     train = (confident | lexicon_hit) & ((label != 0) | many)
@@ -148,6 +159,10 @@ def compute_scenes(df: pd.DataFrame) -> np.ndarray:
         0.7 * artist_scene + 0.3 * artist_text,
         0.35 * artist_scene + 0.45 * artist_text + 0.2 * text_prob,
     ).astype(np.float32)
+    # A South Asian artist name is strong evidence on its own.
+    named = (artist_words.map(lambda ws: len(SOUTH_ASIAN_NAMES & set(ws)) > 0) | full_names).to_numpy()
+    scene[named] *= 0.3
+    scene[named, sa] += 0.7
     scene /= scene.sum(axis=1, keepdims=True)
     np.save(CACHE, scene)
     return scene

@@ -62,6 +62,29 @@ GENRE_ALIASES = {
     r"\b(orchestra\w*|symphon\w*)\b": ["classical"],
     r"\b(lo-?fi)\b": ["chill", "study"],
     r"\b(christian|worship)\b": ["gospel"],
+    r"\b(synth ?wave|retro ?wave|outrun|darksynth)\b": ["synth-pop", "electronic"],
+    r"\b(vaporwave|chillwave)\b": ["chill", "synth-pop"],
+    r"\b(shoegaze|dream ?pop|bedroom pop)\b": ["indie-pop", "indie"],
+    r"\b(rave|festival)\b": ["edm", "dance"],
+    r"\b(afrobeats|afro ?pop|amapiano)\b": ["afrobeat"],
+    r"\b(boom ?bap|gangsta rap|conscious rap)\b": ["hip-hop"],
+    r"\b(musical|broadway)\b": ["show-tunes"],
+    r"\b(bossa ?nova)\b": ["mpb", "brazil"],
+    r"\b(motown|neo[- ]?soul)\b": ["soul"],
+    r"\b(nu[- ]?metal|thrash)\b": ["metal", "heavy-metal"],
+    r"\b(post[- ]?grunge)\b": ["grunge", "alt-rock"],
+    r"\b(pop[- ]?punk)\b": ["punk", "pop"],
+    r"\b(lullab\w*)\b": ["sleep"],
+}
+# Hints that suggest a style without requiring it (80s music isn't all synth).
+SOFT_GENRE_HINTS = {
+    r"\b(80s|eighties)\b": ["synth-pop", "rock", "new-age"],
+    r"\b(70s|seventies)\b": ["disco", "rock", "soul"],
+    r"\b(60s|sixties)\b": ["rock-n-roll", "soul", "folk"],
+    r"\b(90s|nineties)\b": ["grunge", "alt-rock", "r-n-b", "hip-hop"],
+    r"\b(dreamy|ethereal|atmospheric)\b": ["ambient", "indie-pop", "chill"],
+    r"\b(nostalgic|retro|vintage)\b": ["synth-pop", "soul", "rock-n-roll"],
+    r"\b(movie|film|cinematic|epic)\b": ["classical", "ambient"],
 }
 TEMPO_WORDS = {
     r"\b(slow|ballad|downtempo)\b": 75.0,
@@ -77,6 +100,12 @@ def _pole_vectors():
 @lru_cache(maxsize=2)
 def _genre_vectors(genres: tuple[str, ...]):
     return deep.embed_text([f"{g.replace('-', ' ')} music" for g in genres])
+
+
+def warm(eng: Recommender) -> None:
+    """Embed the reference phrases now, so the first vibe search is instant."""
+    _pole_vectors()
+    _genre_vectors(tuple(eng.genres))
 
 
 def interpret(text: str, eng: Recommender) -> tuple[Seed, dict, np.ndarray]:
@@ -123,11 +152,14 @@ def interpret(text: str, eng: Recommender) -> tuple[Seed, dict, np.ndarray]:
         if re.search(pattern, low):
             named += [eng.genres.index(g) for g in gs if g in eng.genres]
     named = sorted(set(named))
-    picks = named or [int(i) for i in top if sims[i] >= sims[top[0]] - 0.03]
+    soft = sorted({eng.genres.index(g) for pattern, gs in SOFT_GENRE_HINTS.items()
+                   if re.search(pattern, low) for g in gs if g in eng.genres})
+    picks = named or soft or [int(i) for i in top if sims[i] >= sims[top[0]] - 0.03]
     aff = eng.G[picks].max(axis=0)
     if not named:
         aff = 0.4 + 0.6 * aff  # inferred genres count for less than named ones
     f["genres"] = [eng.genres[i] for i in picks]
+    f["genres_named"] = bool(named)
 
     # A description in English most likely wants international (mostly
     # English-language) songs, unless it names a regional style.
@@ -180,3 +212,18 @@ def text_match_fn(eng: Recommender, q: np.ndarray):
         return list(np.clip((raw - lo) / (hi - lo + 1e-9), 0, 1))
 
     return fn
+
+
+def text_scores_all(idx, q: np.ndarray) -> np.ndarray:
+    """Audio-text match for every song in the deep index, 0..1 (nan = no
+    audio). Raw CLAP audio-text scores sit in a narrow band, so they are
+    scaled against the catalog: the median song maps to 0, the top 0.3%
+    to 1."""
+    raw = idx.vec @ q
+    out = np.full(len(raw), np.nan, dtype=np.float32)
+    if idx.has.sum() < 50:
+        return out
+    vals = raw[idx.has]
+    lo, hi = np.percentile(vals, 50), np.percentile(vals, 99.7)
+    out[idx.has] = np.clip((vals - lo) / (hi - lo + 1e-9), 0, 1)
+    return out

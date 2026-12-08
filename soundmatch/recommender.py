@@ -30,6 +30,7 @@ import numpy as np
 import pandas as pd
 
 from .catalog import genre_list, multi_hot, normalize
+from .deezer import COVER_URL
 from .scene import compute_scenes
 
 NOTE_NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
@@ -50,7 +51,7 @@ SOUND_WEIGHTS = {
 # Deep listening: how many top candidates are re-scored by sound, and how
 # much that score counts in their final match.
 DEEP_SHORTLIST = 36
-DEEP_WEIGHT = 0.4
+DEEP_WEIGHT = 0.3
 
 NOVELTY_GENRES = {"children", "kids", "comedy"}
 HOLIDAY_RE = (r"\b(?:christmas|xmas|jingle|santa|sleigh|rudolph|mistletoe|navidad|"
@@ -94,6 +95,7 @@ class RecommendOptions:
     allow_explicit: bool = True
     diversity: float = 0.25  # 0 = pure similarity, 1 = maximum variety
     same_language: bool = False  # only songs from the seed's language scene
+    min_genre: float = 0.0  # drop songs whose genre affinity is below this
     exclude_ids: set = field(default_factory=set)
 
 
@@ -165,6 +167,7 @@ class Recommender:
         self.M_norm = self.M / self.M.sum(axis=1, keepdims=True)
         self.G = self._genre_similarity()
         self.scene = compute_scenes(df)
+        self.deep_index = None  # set by the server when a deep index exists
         text = (df["track_name"] + " " + df["album_name"].fillna("")).str.lower()
         self.holiday = text.str.contains(HOLIDAY_RE, regex=True).to_numpy()
 
@@ -344,14 +347,19 @@ class Recommender:
     # --------------------------------------------------------------- recommend
     def recommend(self, seeds: list[Seed], opts: RecommendOptions,
                   disliked: list[Seed] | None = None, deep_fn=None,
-                  deep_weight: float | None = None) -> list[dict]:
-        """`deep_fn(rows) -> array of 0..1 (nan = unknown)` optionally scores
-        the best candidates by how they really sound next to the seed
-        (deep.py); it is blended into their match score."""
+                  deep_weight: float | None = None, deep_all: np.ndarray | None = None,
+                  deep_pool: int = 300) -> list[dict]:
+        """Deep listening (deep.py) can be blended into the match score:
+        `deep_all` holds a 0..1 sound-alike score for every catalog song
+        (nan = no audio), from the pre-computed deep index; or
+        `deep_fn(rows) -> scores` computes them for the best candidates only,
+        when there is no index."""
         count = int(np.clip(opts.count, 3, 15))
         final, parts = self.score(seeds, disliked)
         final = final.copy()
+        w = DEEP_WEIGHT if deep_weight is None else deep_weight
 
+        deep_scores: dict[int, float] = {}
         blocked = np.zeros(len(self.df), dtype=bool)
         seed_rows = [s.row for s in seeds if s.row is not None]
         seed_songs = {self.song_keys[r] for r in seed_rows}
@@ -394,14 +402,33 @@ class Recommender:
             blocked |= self.pop < 55
         elif opts.popularity == "hidden":
             blocked |= (self.pop > 45) | (self.pop < 10)
+        if opts.min_genre > 0:
+            blocked |= parts["genre"] < opts.min_genre
         final[blocked] = -np.inf
 
-        pool = np.argpartition(-final, 400)[:400]
+        pool_size = max(400, deep_pool if deep_all is not None else 0)
+        pool = np.argpartition(-final, pool_size)[:pool_size]
         pool = pool[np.argsort(-final[pool])]
         pool = pool[np.isfinite(final[pool])]
 
-        deep_scores: dict[int, float] = {}
-        if deep_fn is not None and pool.size:
+        if deep_all is not None and pool.size:
+            # Deep listening re-ranks the songs that already match on genre,
+            # tempo, mood and language; it never overrides them across the
+            # whole catalog (that cost genre and tempo accuracy in tests).
+            pool = pool[:deep_pool]
+            # The neural model hears timbre, voice and production well but
+            # barely notices tempo, energy or mood, so its vote counts fully
+            # only for songs whose tempo, genre and sound descriptors also fit.
+            d = (deep_all[pool] * (0.4 + 0.6 * parts["tempo"][pool]) * (0.4 + 0.6 * parts["genre"][pool])
+                 * (0.4 + 0.6 * parts["sound"][pool]))
+            has = np.isfinite(d)
+            # Songs without audio get the typical score of the shortlist, a
+            # little lowered: unknown ranks below a good match, above a poor one.
+            fill = float(np.median(d[has])) - 0.1 if has.any() else 0.5
+            final[pool] = (1 - w) * final[pool] + w * np.where(has, np.nan_to_num(d), max(fill, 0.0))
+            pool = pool[np.argsort(-final[pool])]
+            deep_scores = {int(r): float(deep_all[r]) for r in pool if np.isfinite(deep_all[r])}
+        elif deep_fn is not None and pool.size:
             # Re-score the best candidates (a few per artist at most) by sound.
             shortlist, per = [], {}
             for r in pool:
@@ -415,7 +442,6 @@ class Recommender:
             for r, sim in zip(shortlist, sims):
                 if np.isfinite(sim):
                     deep_scores[r] = float(sim)
-                    w = DEEP_WEIGHT if deep_weight is None else deep_weight
                     final[r] = (1 - w) * final[r] + w * sim
                 else:
                     # No audio to compare: keep it but rank it a bit lower.
@@ -465,7 +491,11 @@ class Recommender:
     # ----------------------------------------------------------------- display
     def song_info(self, row: int) -> dict:
         r = self.df.iloc[row]
+        cover = None
+        if self.deep_index is not None and self.deep_index.md5[row]:
+            cover = COVER_URL.format(md5=self.deep_index.md5[row])
         return {
+            "cover": cover,
             "row": int(row),
             "track_id": r["track_id"],
             "title": r["track_name"],

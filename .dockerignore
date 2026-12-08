@@ -4,3 +4,5 @@ data/deep_cache
 data/tracks_raw.csv
 data/catalog.pkl
 data/scenes.npy
+data/deep_index
+data/analysis_cache
