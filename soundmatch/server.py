@@ -103,6 +103,7 @@ async def lifespan(_app: FastAPI):
 
         threading.Thread(target=lambda: (deep.warm(), vibe.warm(engine())), daemon=True).start()
     threading.Thread(target=_warm_analyzer, daemon=True).start()
+    threading.Thread(target=_warm_identify, daemon=True).start()
     yield
 
 
@@ -561,6 +562,98 @@ def vibe_search(req: VibeRequest):
         with heavy_slot():
             results = eng.recommend([seed], opts, deep_fn=vibe.text_match_fn(eng, q), deep_weight=0.3)
     return {"interpretation": readable, "results": results, "deep": True}
+
+
+# ------------------------------------------------------------------ identify
+def _warm_identify() -> None:
+    from . import identify
+
+    try:
+        identify.index()
+        identify._classifier()
+    except Exception:
+        pass
+
+
+@app.get("/identify")
+def identify_page():
+    return FileResponse(WEB / "identify.html")
+
+
+@app.post("/api/identify")
+def identify_song(file: UploadFile = File(...), hint: str = Form("", max_length=200)):
+    """Recognise a song from a recording (microphone or file), even with
+    background noise. Returns the noise report and the likely songs."""
+    from . import identify
+
+    data = file.file.read(MAX_UPLOAD + 1)
+    if len(data) > MAX_UPLOAD:
+        raise HTTPException(413, "Recording too large (40 MB max).")
+    if len(data) < 1000:
+        raise HTTPException(422, "That recording is empty. Try again, a little closer to the music.")
+    with heavy_slot():
+        try:
+            out = identify.identify_recording(data, engine(), hint=hint, use_neural=DEEP_ENABLED)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+    return out
+
+
+@app.get("/api/find")
+def find_song(q: str, limit: int = 10):
+    """Song search for the Identify page: the catalog and Deezer together
+    (Deezer also knows new releases), duplicates merged, best first. Any mix
+    of title, artist and remembered words works, and spelling slips are
+    forgiven by both searches."""
+    from .catalog import base_title, normalize
+
+    q = q.strip()[:200]
+    if len(q) < 2:
+        return []
+    limit = max(1, min(limit, 20))
+    eng = engine()
+    idx = eng.deep_index
+    out, seen = [], {}
+    with ThreadPoolExecutor(2) as pool:
+        dz = pool.submit(deezer.search_tracks, q, 12)
+        cat = eng.search(q, limit=limit)
+        dz_hits = dz.result()
+    for rank, c in enumerate(cat):
+        key = (base_title(c["title"]), normalize(c["main_artist"]))
+        did = int(idx.deezer_id[c["row"]]) if idx is not None and idx.deezer_id[c["row"]] > 0 else None
+        seen[key] = len(out)
+        out.append({"title": c["title"], "artists": c["artists"], "cover": c.get("cover"), "track_id": c["track_id"],
+                    "deezer_id": did, "in_catalog": True, "score": 1.0 - rank * 0.05})
+    for rank, h in enumerate(dz_hits):
+        key = (base_title(h["title"] or ""), normalize(h["artist"] or ""))
+        score = 0.95 - rank * 0.05 + min(h.get("rank", 0), 1_000_000) / 5_000_000
+        if key in seen:
+            item = out[seen[key]]
+            item["score"] = max(item["score"], score) + 0.1  # both searches agree
+            item["deezer_id"] = item["deezer_id"] or h["id"]
+            item["cover"] = item["cover"] or h.get("cover")
+            continue
+        seen[key] = len(out)
+        out.append({"title": h["title"], "artists": h["artist"], "cover": h.get("cover"), "track_id": f"dz:{h['id']}",
+                    "deezer_id": h["id"], "in_catalog": False, "score": score})
+    out.sort(key=lambda x: -x["score"])
+    return out[:limit]
+
+
+@app.get("/api/youtube")
+def youtube_videos(q: str, limit: int = 3):
+    """YouTube videos for a song, to check a match by ear and eye."""
+    from . import youtube
+
+    return youtube.search(q[:200], limit=max(1, min(limit, 5)))
+
+
+@app.get("/api/deezer-preview/{deezer_id}")
+def deezer_preview(deezer_id: int):
+    url = deezer.preview_for(int(deezer_id))
+    if not url:
+        raise HTTPException(404, "No preview for that song.")
+    return {"preview": url}
 
 
 @app.get("/api/about")

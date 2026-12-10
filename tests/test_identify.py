@@ -1,0 +1,87 @@
+import numpy as np
+import pytest
+
+from soundmatch import identify
+
+SR = identify.FP_SR
+
+
+def song(seed: int, seconds: float = 30.0) -> np.ndarray:
+    """A synthetic 'song': a chord progression with a melody and drums."""
+    rng = np.random.default_rng(seed)
+    t = np.arange(int(SR * seconds)) / SR
+    y = np.zeros_like(t)
+    beat = 60 / rng.uniform(80, 140)
+    notes = 220 * 2 ** (rng.integers(0, 24, size=int(seconds / beat) + 1) / 12)
+    for i, f in enumerate(notes):
+        s, e = int(i * beat * SR), int((i + 1) * beat * SR)
+        seg = t[s:e] - t[s]
+        env = np.exp(-seg * 3)
+        y[s:e] += env * (np.sin(2 * np.pi * f * seg) + 0.5 * np.sin(2 * np.pi * 1.5 * f * seg)
+                         + 0.3 * np.sin(2 * np.pi * 2 * f * seg))
+        y[s:s + 300] += rng.standard_normal(min(300, e - s)) * np.hanning(min(300, e - s)) * 0.8
+    return (y / np.abs(y).max() * 0.5).astype(np.float32)
+
+
+@pytest.fixture()
+def fresh_index(tmp_path, monkeypatch):
+    idx = identify.FingerprintIndex(tmp_path / "fp", tmp_path / "cache")
+    monkeypatch.setattr(identify, "_index", idx)
+    return idx
+
+
+def test_fingerprints_find_the_right_song_in_noise(fresh_index):
+    songs = {1000 + k: song(k) for k in range(12)}
+    for did, y in songs.items():
+        h, t = identify.hashes(y)
+        fresh_index.add(did, h, t, persist=False)
+    rng = np.random.default_rng(0)
+    for did in (1003, 1007):
+        clip = songs[did][SR * 9: SR * 17].astype(np.float64)
+        noise = rng.standard_normal(clip.size)
+        noisy = clip + noise * np.sqrt(np.mean(clip ** 2) / (np.mean(noise ** 2) * 10 ** 0.5))  # 5 dB
+        res = identify.match_audio(noisy.astype(np.float32), None)
+        assert res[0]["deezer_id"] == did
+        assert res[0]["score"] >= identify.MATCH_MIN
+        assert abs(res[0]["offset_s"] - 9.0) < 0.2  # where in the song the clip is
+
+
+def test_unknown_song_scores_low(fresh_index):
+    for k in range(8):
+        h, t = identify.hashes(song(k))
+        fresh_index.add(2000 + k, h, t, persist=False)
+    res = identify.match_audio(song(99)[: SR * 8], None)
+    assert not res or res[0]["score"] < identify.MATCH_MIN
+
+
+def test_index_persists_and_packs(tmp_path):
+    a = identify.FingerprintIndex(tmp_path / "fp", tmp_path / "cache")
+    h, t = identify.hashes(song(3))
+    a.add(42, h, t)
+    b = identify.FingerprintIndex(tmp_path / "fp", tmp_path / "cache")  # reloads the cache
+    assert b.has(42)
+    identify.FingerprintIndex.write_main(tmp_path / "fp", {42: (h, t)})
+    c = identify.FingerprintIndex(tmp_path / "fp", tmp_path / "none")
+    assert c.has(42) and c.match(*identify.hashes(song(3)[SR * 5: SR * 13]))[0]["deezer_id"] == 42
+
+
+def test_hum_is_detected_and_denoising_removes_steady_noise():
+    rng = np.random.default_rng(1)
+    t = np.arange(SR * 8) / SR
+    music = song(5, 8)
+    hum = 0.2 * (np.sin(2 * np.pi * 60 * t) + 0.5 * np.sin(2 * np.pi * 120 * t))
+    hiss = 0.05 * rng.standard_normal(t.size)
+    y = (music + hum + hiss).astype(np.float32)
+    assert identify._hum(y, SR) == 60
+    assert identify._hum(music, SR) is None
+    cleaned, snr = identify.denoise(y, SR, 60)
+    err_before = np.mean((y - music) ** 2)
+    err_after = np.mean((cleaned - music) ** 2)
+    assert err_after < 0.5 * err_before
+    assert snr < identify.denoise(music, SR, None)[1]  # noisier input, lower estimate
+
+
+def test_confidence_scale():
+    assert identify.confidence(5, 4) == 0
+    assert identify.confidence(25, 4) > 0.9
+    assert identify.confidence(12, 4) > identify.confidence(9, 4)

@@ -1,0 +1,573 @@
+"""Identify a song from a short recording, Shazam-style, even in a noisy room.
+
+1. Noise: measure how loud the background is, name what it is (talking,
+   traffic, wind, hum, ...) with the neural audio model's text matching, and
+   filter it out: mains hum is notched, steady noise (fans, traffic rumble,
+   hiss) is removed by spectral gating against the recording's own noise
+   floor, and only the band where music is easiest to tell apart is kept.
+
+2. Fingerprints: the loudest points of the spectrogram ("peaks") are paired
+   up, and each pair (two frequencies and the time between them) becomes a
+   hash. Background noise removes some peaks but rarely invents pairs that
+   line up in time with a song, so a song matches when many hashes agree on
+   one time offset. Both the raw and the filtered recording are matched.
+
+3. Candidates: fingerprints are checked against the index of song previews
+   (scripts/build_fingerprints.py). Songs outside it are reached through the
+   neural model: it shortlists the catalog songs that sound most alike, and
+   their previews are fingerprinted on the spot (and kept for next time).
+   Words you remember (title, artist or a line you heard) add candidates
+   from the catalog and Deezer, checked the same way.
+
+A preview is 30 s of the song, so a recording of another part can only be
+matched by sound; those candidates are shown as "sounds like" with a lower
+confidence, with previews so you can check.
+"""
+from __future__ import annotations
+
+import os
+import subprocess
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+import scipy.ndimage
+import scipy.signal
+
+from . import DATA_DIR
+
+FP_SR = 11025
+N_FFT = 1024
+HOP = 256  # 23 ms
+FMIN_BIN, FMAX_BIN = 9, 372  # ~100 Hz .. 4 kHz: survives phone mics and noise best
+PEAKS_PER_SEC = 32
+FANOUT = 8
+MAX_DT = 63  # frames (~1.5 s); fits in 6 bits
+DB_PATH = DATA_DIR / "fingerprints"  # main table (directory of .npy files)
+CACHE_DIR = DATA_DIR / "fp_cache"
+
+
+# ------------------------------------------------------------------ decoding
+def decode(source: bytes | str, sr: int, seconds: float | None = None) -> np.ndarray:
+    """Any audio (bytes or path) to mono float32 at `sr`, with ffmpeg."""
+    is_bytes = isinstance(source, (bytes, bytearray))
+    cmd = ["ffmpeg", "-v", "error", "-nostdin", "-i", "pipe:0" if is_bytes else str(source)]
+    if seconds:
+        cmd += ["-t", f"{seconds:.2f}"]
+    cmd += ["-ac", "1", "-ar", str(sr), "-f", "f32le", "pipe:1"]
+    out = subprocess.run(cmd, input=source if is_bytes else None, capture_output=True, timeout=60, check=False)
+    y = np.frombuffer(out.stdout, dtype=np.float32).copy()
+    if y.size < sr:
+        raise ValueError("Could not read at least a second of audio from that recording.")
+    return y
+
+
+# --------------------------------------------------------------------- noise
+NOISE_MODEL = DATA_DIR / "noise_model.joblib"  # scripts/train_noise.py
+_noise_model = None
+_noise_lock = threading.Lock()
+
+
+def _classifier():
+    global _noise_model
+    with _noise_lock:
+        if _noise_model is None and NOISE_MODEL.exists():
+            import joblib
+
+            _noise_model = joblib.load(NOISE_MODEL)
+    return _noise_model
+
+
+def _hum(y: np.ndarray, sr: int) -> int | None:
+    """Mains hum (50 or 60 Hz and its harmonics) if clearly present."""
+    f, p = scipy.signal.welch(y, sr, nperseg=sr)  # 1 Hz resolution
+    best, base = None, 0.0
+    for mains in (50, 60):
+        ratios = []
+        for k in (1, 2, 3):
+            i = int(round(mains * k))
+            if i + 6 >= len(p):
+                continue
+            around = np.r_[p[i - 6:i - 2], p[i + 3:i + 7]]
+            ratios.append(p[i - 1:i + 2].max() / (np.median(around) + 1e-12))
+        score = float(np.median(ratios)) if ratios else 0.0
+        if score > max(base, 8.0):
+            best, base = mains, score
+    return best
+
+
+def _stft(y: np.ndarray, n_fft: int = N_FFT, hop: int = HOP) -> np.ndarray:
+    import librosa
+
+    return librosa.stft(y, n_fft=n_fft, hop_length=hop, window="hann")
+
+
+def denoise(y: np.ndarray, sr: int = FP_SR, hum: int | None = None) -> tuple[np.ndarray, float]:
+    """Remove hum and steady background noise. Returns the cleaned signal and
+    the estimated signal-to-noise ratio in dB (before cleaning)."""
+    import librosa
+
+    y = scipy.signal.sosfiltfilt(scipy.signal.butter(4, 90, "highpass", fs=sr, output="sos"), y)
+    if hum:
+        for k in range(1, 8):
+            f0 = hum * k
+            if f0 >= sr / 2 - 50:
+                break
+            b, a = scipy.signal.iirnotch(f0, 30, fs=sr)
+            y = scipy.signal.filtfilt(b, a, y)
+    scale = max(1, int(round(sr / FP_SR)))
+    n_fft, hop = N_FFT * 2 ** int(np.log2(scale)), HOP * 2 ** int(np.log2(scale))
+    D = _stft(y.astype(np.float32), n_fft, hop)
+    P = np.abs(D) ** 2
+    # Noise floor per frequency: the quiet moments of each band (minimum
+    # statistics). Music keeps moving; steady noise sits at the floor.
+    floor = np.percentile(P, 15, axis=1, keepdims=True) + 1e-12
+    excess = np.clip(P - floor, 0, None)
+    snr = 10 * np.log10(excess.mean() / floor.mean() + 1e-9)
+    # Spectral gating with a soft Wiener-style mask, smoothed so it doesn't
+    # leave "musical noise" chirps behind.
+    gain = excess / (excess + 2.0 * floor)
+    gain = scipy.ndimage.uniform_filter(gain, size=(3, 5))
+    gain = np.maximum(gain, 0.08)
+    out = librosa.istft(D * gain, hop_length=hop, window="hann", length=len(y))
+    return out.astype(np.float32), float(snr)
+
+
+def noise_report(y48: np.ndarray | None, y_fp: np.ndarray) -> dict:
+    """What is in the background, and how loud. `y48` is the recording at
+    48 kHz (for the neural model), `y_fp` at the fingerprint rate.
+
+    Background sounds are named by a classifier trained on real recordings
+    (rain, traffic, talking, ...) mixed under real songs (scripts/
+    train_noise.py). It listens to each 5 s of the recording and to what the
+    noise filter removed from it, and names a sound only when it clearly
+    beats "just music" (5% false alarms on plain music in tests)."""
+    from . import deep
+
+    hum = _hum(y_fp, FP_SR)
+    _, snr = denoise(y_fp, FP_SR, hum)
+    sounds: list[dict] = []
+    model = _classifier()
+    if model is not None and y48 is not None and deep.available():
+        win = deep.SR * 5
+        chunks = [y48[i:i + win] for i in range(0, max(1, len(y48) - win // 2), win)]
+        chunks = [c for c in chunks if len(c) >= 2 * deep.SR] or [y48]
+        removed = [(c - denoise(c, deep.SR, hum)[0]).astype(np.float32) for c in chunks]
+        X = np.hstack([deep.embed_waves(chunks), deep.embed_waves(removed)])
+        clf, thresh = model["classifier"], model["threshold"]
+        p = clf.predict_proba(X)
+        classes = list(clf.classes_)
+        none = classes.index("none")
+        p[:, none] = 0
+        # A sound counts by its two strongest windows (one for short clips),
+        # so one odd window doesn't raise a false alarm.
+        k = min(2, len(chunks))
+        strength = np.sort(p, axis=0)[-k:].mean(axis=0)
+        for j in np.argsort(-strength)[:3]:
+            if strength[j] >= thresh:
+                sounds.append({"label": classes[j], "confidence": round(float(strength[j]), 2),
+                               "in_windows": int((p[:, j] >= thresh).sum()), "windows": len(chunks)})
+    if hum:
+        sounds.insert(0, {"label": f"Electrical hum ({hum} Hz)", "confidence": None})
+    level = "clean" if snr >= 15 else "some noise" if snr >= 6 else "noisy" if snr >= 0 else "very noisy"
+    return {"snr_db": round(snr, 1), "level": level, "hum_hz": hum, "background": sounds}
+
+
+# -------------------------------------------------------------- fingerprints
+def peaks(y: np.ndarray, density: int = PEAKS_PER_SEC) -> tuple[np.ndarray, np.ndarray]:
+    """Spectrogram peaks (time frame, frequency bin): local maxima that stand
+    out from their neighbourhood, the strongest few per second."""
+    S = np.log(np.abs(_stft(y))[FMIN_BIN:FMAX_BIN] + 1e-6)
+    # Whiten per band so loud bass doesn't take every peak.
+    S = S - np.median(S, axis=1, keepdims=True)
+    local = scipy.ndimage.maximum_filter(S, size=(21, 13), mode="constant", cval=-np.inf)
+    f, t = np.nonzero((S == local) & (S > 1.0))
+    if not f.size:
+        return np.array([], int), np.array([], int)
+    strength = S[f, t]
+    # Keep the strongest PEAKS_PER_SEC per second, spread over time.
+    per_block = max(1, int(density * HOP * 43 / FP_SR))  # ~1 s blocks of 43 frames
+    block = t // 43
+    keep = np.zeros(f.size, dtype=bool)
+    order = np.lexsort((-strength, block))
+    _, first = np.unique(block[order], return_index=True)
+    rank = np.arange(order.size) - np.repeat(first, np.diff(np.r_[first, order.size]))
+    keep[order[rank < per_block]] = True
+    t, f = t[keep], f[keep] + FMIN_BIN
+    o = np.argsort(t, kind="stable")
+    return t[o], f[o]
+
+
+def hashes(y: np.ndarray, density: int = PEAKS_PER_SEC, fanout: int = FANOUT) -> tuple[np.ndarray, np.ndarray]:
+    """(hash, anchor time) pairs. hash = f1 (9 bits) | f2 (9 bits) | dt (6 bits).
+    Queries use more peaks than the index: in noise some of a song's peaks
+    are lost, and extra query peaks give them more chances to line up."""
+    t, f = peaks(y, density)
+    hs, ts = [], []
+    n = t.size
+    for k in range(1, fanout * 3 + 1):  # targets: the next peaks in time
+        if k >= n:
+            break
+        dt = t[k:] - t[:-k]
+        ok = (dt >= 1) & (dt <= MAX_DT)
+        if not ok.any():
+            continue
+        a = np.flatnonzero(ok)
+        hs.append((f[a].astype(np.uint32) << 15) | (f[a + k].astype(np.uint32) << 6) | dt[a].astype(np.uint32))
+        ts.append(t[a])
+    if not hs:
+        return np.array([], np.uint32), np.array([], np.int32)
+    h, tt = np.concatenate(hs), np.concatenate(ts).astype(np.int32)
+    # At most FANOUT targets per anchor: keep the nearest ones.
+    key = np.lexsort((h & 63, tt))
+    h, tt = h[key], tt[key]
+    _, first = np.unique(tt, return_index=True)
+    rank = np.arange(tt.size) - np.repeat(first, np.diff(np.r_[first, tt.size]))
+    keep = rank < fanout
+    return h[keep], tt[keep]
+
+
+class _Table:
+    """Hashes sorted for lookup: hash, song slot, anchor time."""
+
+    def __init__(self, ids, h, song, t):
+        self.ids, self.h, self.song, self.t = ids, h, song, t
+
+    @classmethod
+    def empty(cls):
+        return cls(np.array([], np.int64), np.array([], np.uint32), np.array([], np.int32), np.array([], np.int16))
+
+    def lookup(self, qh: np.ndarray, qt: np.ndarray):
+        """(deezer id, time offset) for every hash the query shares."""
+        if not qh.size or not self.h.size:
+            return np.array([], np.int64), np.array([], np.int32)
+        lo = np.searchsorted(self.h, qh, "left")
+        hi = np.searchsorted(self.h, qh, "right")
+        cnt = hi - lo
+        total = int(cnt.sum())
+        if total == 0:
+            return np.array([], np.int64), np.array([], np.int32)
+        qi = np.repeat(np.arange(qh.size), cnt)
+        pos = np.repeat(lo - np.cumsum(np.r_[0, cnt[:-1]]), cnt) + np.arange(total)
+        return self.ids[np.asarray(self.song[pos])], np.asarray(self.t[pos], np.int32) - qt[qi]
+
+
+class FingerprintIndex:
+    """Hashes of song previews, keyed by Deezer id.
+
+    The main table (scripts/build_fingerprints.py) is memory-mapped from
+    data/fingerprints/, so a large index costs little memory. Songs
+    fingerprinted later (on the spot, during identification) are kept as
+    small files in data/fp_cache/ and held in a second, in-memory table."""
+
+    def __init__(self, path: Path = DB_PATH, cache_dir: Path = CACHE_DIR):
+        self.path, self.cache_dir = Path(path), Path(cache_dir)
+        self._lock = threading.Lock()
+        self.main = _Table.empty()
+        self.extra = _Table.empty()
+        self._main_ids: set[int] = set()
+        self._extra: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+        self._dirty = False
+        self.load()
+
+    def load(self):
+        if (self.path / "h.npy").exists():
+            m = {k: np.load(self.path / f"{k}.npy", mmap_mode="r") for k in ("h", "song", "t")}
+            ids = np.load(self.path / "ids.npy")
+            self.main = _Table(ids, m["h"], m["song"], m["t"])
+            self._main_ids = set(ids.tolist())
+        if self.cache_dir.exists():
+            for f in self.cache_dir.glob("*.npz"):
+                try:
+                    did = int(f.stem)
+                    if did not in self._main_ids:
+                        d = np.load(f)
+                        self._extra[did] = (d["h"], d["t"])
+                except (ValueError, OSError):
+                    continue
+            self._dirty = True
+
+    def __len__(self):
+        return len(self._main_ids) + len(self._extra)
+
+    def has(self, deezer_id: int) -> bool:
+        return int(deezer_id) in self._main_ids or int(deezer_id) in self._extra
+
+    def add(self, deezer_id: int, h: np.ndarray, t: np.ndarray, persist: bool = True):
+        if self.has(deezer_id):
+            return
+        if persist:
+            self.cache_dir.mkdir(parents=True, exist_ok=True)
+            np.savez_compressed(self.cache_dir / f"{int(deezer_id)}.npz", h=h.astype(np.uint32), t=t.astype(np.int16))
+        with self._lock:
+            self._extra[int(deezer_id)] = (h.astype(np.uint32), t.astype(np.int16))
+            self._dirty = True
+
+    def _rebuild_extra(self):
+        with self._lock:
+            if not self._dirty:
+                return
+            ids = list(self._extra)
+            if ids:
+                h = np.concatenate([self._extra[i][0] for i in ids])
+                s = np.concatenate([np.full(self._extra[i][0].size, k, np.int32) for k, i in enumerate(ids)])
+                t = np.concatenate([self._extra[i][1] for i in ids])
+                o = np.argsort(h, kind="stable")
+                self.extra = _Table(np.array(ids, np.int64), h[o], s[o], t[o])
+            self._dirty = False
+
+    def match(self, qh: np.ndarray, qt: np.ndarray, only: set[int] | None = None, top: int = 10) -> list[dict]:
+        """Songs whose hashes line up with the query's at one time offset.
+        Returns [{deezer_id, score, offset_s}] best first; score = hashes
+        agreeing on the best offset (±1 frame)."""
+        self._rebuild_extra()
+        parts = [tbl.lookup(qh, qt) for tbl in (self.main, self.extra)]
+        song = np.concatenate([p[0] for p in parts])
+        off = np.concatenate([p[1] for p in parts])
+        if only is not None and song.size:
+            keep = np.isin(song, list(only))
+            song, off = song[keep], off[keep]
+        if not song.size:
+            return []
+        # Histogram of (song, offset); ±1 frame tolerance via binning by 2
+        # and adding the better neighbouring bin.
+        ub, inv = np.unique(song, return_inverse=True)
+        key = inv.astype(np.int64) * 100_000 + (off // 2 + 50_000)
+        u, c = np.unique(key, return_counts=True)
+        nxt = np.r_[c[1:], 0] * (np.r_[u[1:], -10] == u + 1)
+        prv = np.r_[0, c[:-1]] * (np.r_[-10, u[:-1]] == u - 1)
+        total = c + np.maximum(nxt, prv)
+        s_of = u // 100_000
+        order = np.lexsort((-total, s_of))
+        first = np.r_[True, s_of[order][1:] != s_of[order][:-1]]
+        best = order[first]
+        best = best[np.argsort(-total[best])][:top]
+        return [{"deezer_id": int(ub[s_of[k]]), "score": int(total[k]),
+                 "offset_s": round(int((u[k] % 100_000) - 50_000) * 2 * HOP / FP_SR, 1)} for k in best]
+
+    @staticmethod
+    def write_main(path: Path, entries: dict[int, tuple[np.ndarray, np.ndarray]]):
+        """Write a main table from {deezer id: (hashes, times)}."""
+        path = Path(path)
+        path.mkdir(parents=True, exist_ok=True)
+        ids = list(entries)
+        sizes = np.array([entries[i][0].size for i in ids])
+        h = np.empty(sizes.sum(), np.uint32)
+        song = np.empty(sizes.sum(), np.int32)
+        t = np.empty(sizes.sum(), np.int16)
+        pos = 0
+        for k, i in enumerate(ids):
+            n = sizes[k]
+            h[pos:pos + n], t[pos:pos + n] = entries[i][0], entries[i][1]
+            song[pos:pos + n] = k
+            pos += n
+        o = np.argsort(h, kind="stable")
+        for name, arr in (("h", h[o]), ("song", song[o]), ("t", t[o]), ("ids", np.array(ids, np.int64))):
+            tmp = path / f"{name}.tmp.npy"
+            np.save(tmp, arr)
+            os.replace(tmp, path / f"{name}.npy")
+
+
+_index: FingerprintIndex | None = None
+_index_lock = threading.Lock()
+
+
+def index() -> FingerprintIndex:
+    global _index
+    with _index_lock:
+        if _index is None:
+            _index = FingerprintIndex()
+    return _index
+
+
+def fingerprint_preview(deezer_id: int) -> bool:
+    """Download one song's preview and add its fingerprints to the index."""
+    from . import deezer
+
+    idx = index()
+    if idx.has(deezer_id):
+        return True
+    url = deezer.preview_for(int(deezer_id))
+    if not url:
+        return False
+    path = deezer.download_preview(url)
+    try:
+        y = decode(path, FP_SR)
+    except ValueError:
+        return False
+    finally:
+        os.unlink(path)
+    h, t = hashes(y)
+    idx.add(int(deezer_id), h, t)
+    return True
+
+
+def fingerprint_many(deezer_ids: list[int], workers: int = 8) -> None:
+    todo = [d for d in dict.fromkeys(deezer_ids) if d and not index().has(d)]
+    if not todo:
+        return
+    with ThreadPoolExecutor(workers) as ex:
+        list(ex.map(lambda d: _safe(fingerprint_preview, d), todo))
+
+
+def _safe(fn, *a):
+    try:
+        return fn(*a)
+    except Exception:
+        return None
+
+
+# ----------------------------------------------------------------- matching
+def confidence(score: int, runner_up: int) -> float:
+    """0..1 from aligned hashes. In tests a song that isn't the one playing
+    lined up at most 6 hashes by chance; the right one ~20 with talking as
+    loud as the music."""
+    lead = score - max(runner_up, 5)
+    return float(np.clip(1 - np.exp(-max(lead, 0) / 5), 0, 0.99))
+
+
+MATCH_MIN = 8  # aligned hashes for a song to count as found
+
+
+QUERY_DENSITY, QUERY_FANOUT = 64, 12  # tuned on noisy clips (see README)
+
+
+def match_audio(y_fp: np.ndarray, hum: int | None, only: set[int] | None = None) -> list[dict]:
+    """Match the raw and the cleaned recording; keep each song's best."""
+    cleaned, _ = denoise(y_fp, FP_SR, hum)
+    out: dict[int, dict] = {}
+    for sig, label in ((y_fp, "raw"), (cleaned, "cleaned")):
+        qh, qt = hashes(sig, QUERY_DENSITY, QUERY_FANOUT)
+        for m in index().match(qh, qt, only=only, top=15):
+            if m["score"] > out.get(m["deezer_id"], {"score": -1})["score"]:
+                out[m["deezer_id"]] = {**m, "via": label}
+    return sorted(out.values(), key=lambda m: -m["score"])
+
+
+# ---------------------------------------------------------------- pipeline
+SHORTLIST = 40  # sound-alike songs whose previews are checked on the spot
+MAX_SECONDS = 25
+
+
+def _song(eng, deezer_id: int, row_of: dict) -> dict | None:
+    """Display info for a Deezer id: from the catalog if it is there."""
+    from . import deezer
+
+    row = row_of.get(int(deezer_id))
+    if row is not None:
+        info = eng.song_info(row)
+        return {"title": info["title"], "artists": info["artists"], "cover": info.get("cover"),
+                "track_id": info["track_id"], "deezer_id": int(deezer_id), "in_catalog": True,
+                "genres": info["genres"][:3]}
+    hit = deezer.track(int(deezer_id))
+    if not hit:
+        return None
+    return {"title": hit["title"], "artists": hit["artist"], "cover": hit.get("cover"),
+            "track_id": f"dz:{int(deezer_id)}", "deezer_id": int(deezer_id), "in_catalog": False,
+            "genres": []}
+
+
+def _hint_candidates(eng, hint: str) -> list[dict]:
+    """Songs that fit words the listener remembers (title, artist or a line).
+    Catalog matches first, then Deezer's search, which also knows newer songs."""
+    from . import deezer
+
+    out, seen = [], set()
+    idx = eng.deep_index
+    for c in eng.search(hint, limit=6):
+        did = int(idx.deezer_id[c["row"]]) if idx is not None and idx.deezer_id[c["row"]] > 0 else 0
+        key = (c["title"].lower(), c["main_artist"].lower())
+        if key not in seen:
+            seen.add(key)
+            out.append({"deezer_id": did, "row": c["row"]})
+    for hit in deezer.search_tracks(hint, limit=8):
+        key = ((hit["title"] or "").lower(), (hit["artist"] or "").lower())
+        if key not in seen:
+            seen.add(key)
+            out.append({"deezer_id": int(hit["id"]), "row": None})
+    return out
+
+
+def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: bool = True) -> dict:
+    """The whole pipeline for one recording. Returns the noise report and up
+    to 8 candidate songs, best first, each with how it was found."""
+    import time
+
+    from . import deep
+
+    t0 = time.time()
+    y_fp = decode(source, FP_SR, MAX_SECONDS)
+    neural = use_neural and deep.available()
+    y48 = decode(source, deep.SR, MAX_SECONDS) if neural else None
+    seconds = len(y_fp) / FP_SR
+    noise = noise_report(y48, y_fp)
+    hum = noise.get("hum_hz")
+    idx = eng.deep_index
+    row_of = {}
+    if idx is not None:
+        ok = np.flatnonzero(idx.deezer_id > 0)
+        row_of = dict(zip(idx.deezer_id[ok].astype(np.int64).tolist(), ok.tolist()))
+
+    # 1. Fingerprints against everything already indexed.
+    matches = match_audio(y_fp, hum)
+    found = matches and matches[0]["score"] >= MATCH_MIN
+    sound_alike: dict[int, float] = {}
+    # 2. Not found: shortlist by sound with the neural model, fingerprint
+    #    those previews now and match again.
+    if neural and idx is not None and idx.has.sum() >= 1000:
+        emb = deep.embed_audio(y48)
+        sims = idx.vec @ emb
+        sims[~idx.has | (idx.deezer_id <= 0)] = -1
+        top = np.argpartition(-sims, SHORTLIST)[:SHORTLIST]
+        top = top[np.argsort(-sims[top])]
+        sound_alike = {int(idx.deezer_id[r]): float(sims[r]) for r in top}
+        if not found:
+            fingerprint_many(list(sound_alike))
+    # 3. Words the listener remembers: check those songs too.
+    hinted: list[int] = []
+    if hint.strip():
+        cands = _hint_candidates(eng, hint.strip()[:200])
+        hinted = [c["deezer_id"] for c in cands if c["deezer_id"]]
+        fingerprint_many(hinted)
+    if not found:
+        matches = match_audio(y_fp, hum)
+
+    # Candidates: fingerprint matches, then sound-alike and word matches.
+    scores = [m["score"] for m in matches]
+    out, seen = [], set()
+    for i, m in enumerate(matches):
+        if m["score"] < 6 and out:
+            break
+        runner = scores[i + 1] if i + 1 < len(scores) else 0
+        conf = confidence(m["score"], runner if i == 0 else scores[0])
+        if conf <= 0 and m["score"] < MATCH_MIN:
+            continue
+        song = _song(eng, m["deezer_id"], row_of)
+        if song:
+            why = f"Fingerprint match: {m['score']} sound points line up"
+            if m.get("via") == "cleaned":
+                why += " after filtering out the background"
+            out.append({**song, "confidence": round(conf, 2), "kind": "fingerprint", "why": why,
+                        "at_s": m["offset_s"]})
+            seen.add(m["deezer_id"])
+    for did in hinted:
+        if did in seen or len(out) >= 8:
+            continue
+        song = _song(eng, did, row_of)
+        if song:
+            out.append({**song, "confidence": 0.3 if did in sound_alike else 0.15, "kind": "words",
+                        "why": "Matches the words you entered" + (" and sounds alike" if did in sound_alike else "")})
+            seen.add(did)
+    for did, sim in sorted(sound_alike.items(), key=lambda kv: -kv[1]):
+        if did in seen or len(out) >= 8:
+            continue
+        song = _song(eng, did, row_of)
+        if song:
+            out.append({**song, "confidence": round(float(np.clip((sim - 0.5) * 0.5, 0.02, 0.25)), 2),
+                        "kind": "sound", "why": "Sounds very much like your recording (neural listening); "
+                                                "may be another part of this song or a similar one"})
+            seen.add(did)
+    return {"seconds": round(seconds, 1), "noise": noise, "found": bool(out and out[0]["kind"] == "fingerprint"
+                                                                        and out[0]["confidence"] >= 0.5),
+            "candidates": out, "indexed_songs": len(index()), "took_s": round(time.time() - t0, 1)}

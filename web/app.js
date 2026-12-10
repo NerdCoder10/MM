@@ -531,6 +531,9 @@ async function start() {
     $("#vibe").value = params.get("vibe");
     updateGo();
     vibeSearch();
+  } else if (params.get("deezer") && /^\d+$/.test(params.get("deezer"))) {
+    // From the Identify page: a song outside the catalog.
+    analyzeOutside({ deezer_id: Number(params.get("deezer")), title: params.get("title") || "this song" });
   } else if (params.get("seeds")) {
     const ids = params.get("seeds").split(",").slice(0, 5);
     const songs = await Promise.all(ids.map((id) => api(`/api/track/${encodeURIComponent(id)}`).catch(() => null)));

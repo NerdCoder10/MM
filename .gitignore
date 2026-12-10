@@ -9,3 +9,6 @@ data/scene_text.joblib
 data/deep_cache/
 data/deep_index/
 data/analysis_cache/
+data/fingerprints/
+data/fp_cache/
+data/noise_training/
