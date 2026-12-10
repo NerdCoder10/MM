@@ -157,8 +157,13 @@ def main():
         labels.append("none")
         is_test.append(test)
         snrs.append(99.0)
-    print(f"embedding {len(clips)} clips", flush=True)
-    X = features(clips)
+    cache = DOWNLOADS / f"features_{len(clips)}.npz"
+    if cache.exists():
+        X = np.load(cache)["X"]
+    else:
+        print(f"embedding {len(clips)} clips", flush=True)
+        X = features(clips)
+        np.savez(cache, X=X, y=np.array(labels), is_test=np.array(is_test), snrs=np.array(snrs))
     y, is_test, snrs = np.array(labels), np.array(is_test), np.array(snrs)
 
     clf = LogisticRegression(max_iter=2000, C=2.0, class_weight="balanced")
@@ -176,7 +181,12 @@ def main():
     for lo, hi in ((-6, 0), (0, 6), (6, 12)):
         sel = (~plain) & (st >= lo) & (st < hi)
         named = (pred[sel] == yt[sel]) & (best_noise[sel] >= thresh)
-        print(f"music {lo}..{hi} dB louder than the background: named right {named.mean():.2f} (n={sel.sum()})")
+        # The page lists up to three sounds above the cut-off.
+        pn = np.where(np.arange(len(classes)) == none, 0, p[sel])
+        top3 = np.argsort(-pn, axis=1)[:, :3]
+        in3 = np.array([any(classes[j] == t and pn[i, j] >= thresh for j in top3[i]) for i, t in enumerate(yt[sel])])
+        print(f"music {lo}..{hi} dB louder than the background: named first {named.mean():.2f}, "
+              f"among those listed {in3.mean():.2f} (n={sel.sum()})")
     print(f"plain music: something named {np.mean(best_noise[plain] >= thresh):.2f}")
     clf.fit(X, y)  # final model on everything
     joblib.dump({"classifier": clf, "threshold": thresh}, identify.NOISE_MODEL, compress=3)
