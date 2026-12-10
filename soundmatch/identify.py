@@ -103,6 +103,9 @@ def _stft(y: np.ndarray, n_fft: int = N_FFT, hop: int = HOP) -> np.ndarray:
     return librosa.stft(y, n_fft=n_fft, hop_length=hop, window="hann")
 
 
+GATE, GATE_FLOOR, FLOOR_PCT = 2.0, 0.08, 15
+
+
 def denoise(y: np.ndarray, sr: int = FP_SR, hum: int | None = None) -> tuple[np.ndarray, float]:
     """Remove hum and steady background noise. Returns the cleaned signal and
     the estimated signal-to-noise ratio in dB (before cleaning)."""
@@ -122,14 +125,14 @@ def denoise(y: np.ndarray, sr: int = FP_SR, hum: int | None = None) -> tuple[np.
     P = np.abs(D) ** 2
     # Noise floor per frequency: the quiet moments of each band (minimum
     # statistics). Music keeps moving; steady noise sits at the floor.
-    floor = np.percentile(P, 15, axis=1, keepdims=True) + 1e-12
+    floor = np.percentile(P, FLOOR_PCT, axis=1, keepdims=True) + 1e-12
     excess = np.clip(P - floor, 0, None)
     snr = 10 * np.log10(excess.mean() / floor.mean() + 1e-9)
     # Spectral gating with a soft Wiener-style mask, smoothed so it doesn't
     # leave "musical noise" chirps behind.
-    gain = excess / (excess + 2.0 * floor)
+    gain = excess / (excess + GATE * floor)
     gain = scipy.ndimage.uniform_filter(gain, size=(3, 5))
-    gain = np.maximum(gain, 0.08)
+    gain = np.maximum(gain, GATE_FLOOR)
     out = librosa.istft(D * gain, hop_length=hop, window="hann", length=len(y))
     return out.astype(np.float32), float(snr)
 

@@ -57,6 +57,42 @@ docker run -p 8000:8000 -v soundmatch-cache:/app/data/deep_cache soundmatch   # 
 | Recommender | `soundmatch/recommender.py` | Scores every song on sound, genre affinity, tempo (half/double time aware), language, harmonic key compatibility (Camelot wheel), meter and popularity tier. Origin tags such as "swedish" or "british" count less than style tags, so Robyn gets synth-pop rather than any Swedish song. It then re-ranks for variety: one song per artist, no other versions of your song, no near-duplicates, and no Christmas, children's or comedy tracks unless your song is one. Each result says *why* it matched. |
 | Website | `web/`, `soundmatch/server.py` | Song search with autocomplete that also finds songs outside the catalog (newer releases, via Deezer): pick one and SoundMatch listens to its preview. Blend up to 5 seed songs, or describe a vibe. "More like this" on any result starts a new search from it. Filters, cover art and 30 s previews. 👍/👎 refinement, saved liked songs, shareable links, copy list / CSV export and Open in Spotify. For songs not in the catalog, analyse the preview by name or upload an audio file. |
 
+## Identify a song (`/identify`)
+
+The **🎙 Identify a song that's playing** link opens a Shazam-style page in its own tab. Tap the button and hold the phone or laptop near the music (or upload a recording), and it:
+
+1. **Checks the background noise.** It measures how loud the steady noise is, removes mains hum (50/60 Hz) and steady noise such as fans, engines and hiss, and names background sounds (talking, crowd chatter, traffic, rain, a dog…) with a classifier trained on real recordings mixed under real songs.
+2. **Matches sound fingerprints**, Shazam-style. Spectrogram peaks are paired into hashes, and the right song is the one where many hashes agree on one time offset. Noise can hide peaks, but it rarely creates pairs that line up with a song, so both the raw and the cleaned recording are matched. The index holds 30 s previews of the 17,900 most popular catalog songs, about 4,000 hashes per song. It is memory-mapped, so it costs little memory.
+3. **Finds songs outside the index** in two ways. The neural model shortlists the 40 songs that sound most alike, and their previews are fingerprinted on the spot and kept for next time. Any **words you heard** are used too: a title, an artist, or a line of the lyrics.
+4. **Shows every likely song**, each with a confidence, the reason it was picked, a 30 s preview, the **YouTube video** (embedded via youtube-nocookie, loaded only when you ask) and a link to find similar songs.
+
+**Search by lyrics.** The page's search box combines the catalog, Deezer (with typos forgiven) and lyric search. Neither the catalog nor Deezer index lyrics, but YouTube's lyric videos do, so the top video titles vote for an artist and title, which is then resolved on Deezer. A single remembered line found the right song in English, Spanish and Hindi/Punjabi tests ("we were both young when i first saw you" → Taylor Swift, Love Story).
+
+To build the fingerprint index (resumable, most popular songs first, about 45 minutes for 17,900 songs, 670 MB, not in git) and train the background-sound classifier (about 1 hour):
+
+```bash
+python scripts/build_fingerprints.py --min-popularity 50
+python scripts/train_noise.py
+```
+
+Without the fingerprint index, Identify still works through the neural shortlist and your words, but it finds far fewer songs.
+
+**Accuracy.** `python scripts/evaluate_identify.py` cuts a 15 s clip from 100 indexed songs and mixes in real background recordings: ESC-50 sounds from the fold held out of classifier training, and real voices.
+
+| Background | music 6 dB louder | equally loud | noise 6 dB louder |
+|---|---|---|---|
+| none | 100% | | |
+| one person talking | 99% | 97% | 94% |
+| crowd chatter (3–6 voices) | 96% | 93% | 80% |
+| street & traffic (engines, horns, sirens, trains) | 98% | 91% | 86% |
+| rain & wind | 93% | 89% | 71% |
+| household & people (vacuum, clapping, dog…) | 97% | 94% | 89% |
+| talking, through a phone-like mic (300–3400 Hz) | 97% | 99% | 94% |
+
+A song counts as found only when its fingerprint score is clearly above chance: no song that wasn't playing scored that high in tests. With 10 s recordings the numbers are 1–5 points lower. Broadband noise louder than the music (heavy rain, wind on the mic) is the hardest case: it buries the spectral peaks themselves, and a stronger noise gate didn't help. Getting closer to the speaker helps most.
+
+**What it can't do:** a song is matched against its 30 s preview, so a recording from another part of the song is only found by its sound (listed as "Sounds like", with previews to check) or by your words. Live versions, covers and humming don't fingerprint-match the studio recording.
+
 ## Accuracy
 
 `python scripts/evaluate.py` compares SoundMatch with plain nearest neighbours on the raw descriptors, over 300 random seed songs (top 10 each; seeds that have audio in the index and a related-artists list):
