@@ -14,6 +14,8 @@ Result: an (n_songs, n_scenes) matrix of probabilities.
 """
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pandas as pd
 
@@ -35,6 +37,7 @@ SCENES = {
 }
 SCENE_NAMES = ["international"] + list(SCENES)
 CACHE = DATA_DIR / "scenes.npy"
+TEXT_MODEL = DATA_DIR / "scene_text.joblib"  # for songs outside the catalog
 
 # Words that are very common in romanised Hindi / Punjabi / Urdu song titles
 # and rare in English ones. Many Indian songs in the catalog are only tagged
@@ -86,11 +89,39 @@ def _genre_scene(genres: list[str]) -> np.ndarray:
 
 
 def compute_scenes(df: pd.DataFrame) -> np.ndarray:
-    if CACHE.exists():
+    if CACHE.exists() and TEXT_MODEL.exists():
         cached = np.load(CACHE)
         if cached.shape[0] == len(df):
             return cached
+    return _fit(df)  # also saves the text model
 
+
+_text_model = None
+
+
+def text_scene(df: pd.DataFrame, text: str) -> np.ndarray:
+    """Scene probabilities from a title and artist name alone ("Vou Por Aí |
+    Marcelo D2" is Portuguese), for songs outside the catalog. The model is
+    the catalog's own text model, trained once and saved."""
+    global _text_model
+    if _text_model is None:
+        import joblib
+
+        if not TEXT_MODEL.exists():
+            _fit(df)
+        _text_model = joblib.load(TEXT_MODEL)
+    vec, clf = _text_model["vectorizer"], _text_model["classifier"]
+    out = np.zeros(len(SCENE_NAMES), dtype=np.float32)
+    out[clf.classes_] = clf.predict_proba(vec.transform([text.lower()]))[0]
+    words = set(re.findall(r"[a-z]+", text.lower()))
+    if words & SOUTH_ASIAN_NAMES or words & SOUTH_ASIAN_WORDS:
+        out *= 0.3
+        out[SCENE_NAMES.index("south-asian")] += 0.7
+    return out
+
+
+def _fit(df: pd.DataFrame) -> np.ndarray:
+    import joblib
     from sklearn.feature_extraction.text import TfidfVectorizer
     from sklearn.linear_model import LogisticRegression
 
@@ -167,4 +198,5 @@ def compute_scenes(df: pd.DataFrame) -> np.ndarray:
     scene[named, sa] += 0.7
     scene /= scene.sum(axis=1, keepdims=True)
     np.save(CACHE, scene)
+    joblib.dump({"vectorizer": vec, "classifier": clf}, TEXT_MODEL, compress=3)
     return scene

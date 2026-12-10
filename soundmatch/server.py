@@ -426,8 +426,9 @@ def _external_seed(ext: dict):
     artist = ext["label"].get("artists")
     if artist:
         feats["main_artist"] = artist  # so "only other artists" knows who it is
+    text = " | ".join(x for x in (ext["label"].get("title"), artist) if x)
     return eng.seed_from_features(feats, artist=artist, related=ext["label"].get("related"),
-                                  deep_vec=ext["target"])
+                                  deep_vec=ext["target"], text=text or None)
 
 
 def _external_info(ext_id: str, ext: dict) -> dict:

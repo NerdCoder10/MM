@@ -5,6 +5,7 @@ data/catalog.pkl
 data/calibration_samples/
 .venv/
 data/scenes.npy
+data/scene_text.joblib
 data/deep_cache/
 data/deep_index/
 data/analysis_cache/

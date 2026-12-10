@@ -81,9 +81,10 @@ def main():
         deep_all[~idx.has] = np.nan
         own = (lists.get(normalize(artist)) or {}).get("related", [])
         seeds_by_variant = {
-            "descriptors": eng.seed_from_features(feats),
-            "+neural": eng.seed_from_features(feats, deep_vec=ext["target"]),
-            "+fans": eng.seed_from_features(feats, deep_vec=ext["target"], related=own),
+            "descriptors": eng.seed_from_features(feats, text=title),
+            "+neural": eng.seed_from_features(feats, deep_vec=ext["target"], text=title),
+            "+fans": eng.seed_from_features(feats, deep_vec=ext["target"], related=own,
+                                            text=f"{title} | {artist}"),
             "catalog seed": eng.seed_from_row(s),
         }
         opts = RecommendOptions(count=10, same_language=True, exclude_ids={df.at[s, "track_id"]})

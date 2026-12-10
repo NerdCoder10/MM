@@ -62,7 +62,7 @@ LIKED_WEIGHT = 0.5
 # (many of these artists sing in English).
 ORIGIN_GENRES = {"swedish", "german", "french", "british"}
 # "Fans also like" (related.py): how far a listener link lifts a song.
-FANS_WEIGHT = 0.5
+FANS_WEIGHT = 2.0
 # Strict fit: results must share tempo (within this many octaves, about 8%),
 # a style genre and the language of the songs you picked, as long as at least
 # STRICT_MIN_ARTISTS different artists qualify.
@@ -344,7 +344,8 @@ class Recommender:
         return ((v - self.sound_mean) / self.sound_std) * self.sound_w
 
     def seed_from_features(self, f: dict, weight: float = 1.0, artist: str | None = None,
-                           related: list[str] | None = None, deep_vec: np.ndarray | None = None) -> Seed:
+                           related: list[str] | None = None, deep_vec: np.ndarray | None = None,
+                           text: str | None = None) -> Seed:
         """Seed from analysed audio. Genre and language scene come from the
         best source available:
           1. the artist's own songs, if the artist is in the catalog;
@@ -352,7 +353,9 @@ class Recommender:
              Deezer), for artists outside the catalog;
           3. the songs that sound most alike to the neural model (`deep_vec`)
              for genre, with a neutral-ish scene;
-          4. the songs closest on the audio descriptors (weakest)."""
+          4. the songs closest on the audio descriptors (weakest).
+        For an artist outside the catalog, `text` (title and artist name)
+        also votes on the language: "Vou Por Aí" is Portuguese."""
         vec = self.sound_vector(f)
         rows = np.flatnonzero(self._artist == normalize(artist)) if artist else np.array([], int)
         rel = getattr(self, "related", None)
@@ -381,6 +384,10 @@ class Recommender:
             # Language unknown: lean on "international", keep scene neutral-ish.
             scene = 0.5 * self.scene[self.neighbours(vec)].mean(axis=0)
             scene[0] += 0.5
+        if text and not rows.size:
+            from .scene import text_scene
+
+            scene = 0.5 * scene / scene.sum() + 0.5 * text_scene(self.df, text)
         return Seed(features=f, genres_affinity=aff, scene=scene, weight=weight, related=tuple(related or ()))
 
     # ------------------------------------------------------------------ scoring
@@ -476,9 +483,9 @@ class Recommender:
         if fans is not None:
             parts["fans"] = fans
             # Move a linked song part of the way towards a perfect score.
-            # (1 - exp(-x): stays below 1, so scores stay within 100%, but
-            # keeps a stronger link ranking higher.)
-            lift = 1 - np.exp(-fw * fans * (0.4 + 0.6 * parts["genre"]) * (0.4 + 0.6 * parts["sound"]))
+            # (Not capped: a stronger link keeps ranking higher; the match %
+            # shown is clipped at 100.)
+            lift = fw * fans * (0.4 + 0.6 * parts["genre"]) * (0.4 + 0.6 * parts["sound"])
             final = final + lift * (1 - np.clip(final, 0, 1))
 
         deep_scores: dict[int, float] = {}
@@ -604,7 +611,7 @@ class Recommender:
         results = []
         for i in chosen:
             info = self.song_info(i)
-            info["match"] = round(float(final[i]) * 100, 1)
+            info["match"] = round(min(float(final[i]), 1.0) * 100, 1)
             info["breakdown"] = {k: round(float(parts[k][i]) * 100) for k in SCORE_WEIGHTS}
             info["why"] = self.explain(seeds[0].features, i, parts, seeds[0].neutral)
             if fans is not None:
