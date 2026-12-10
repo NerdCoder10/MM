@@ -80,13 +80,13 @@ docker run -p 8000:8000 -v soundmatch-cache:/app/data/deep_cache soundmatch   # 
 
 | | artist unknown (upload without tags) | + neural genre | artist known (search pick or tagged upload) | same song as a catalog seed |
 |---|---|---|---|---|
-| results sharing the song's style genre | 14% | 28% | **75%** | 97% |
+| results sharing the song's style genre | 14% | 28% | **86%** | 97% |
 | results in the same language | 68% | 68% | **90%** | 100% |
 | results at a matching tempo | 83% | 84% | **82%** | 98% |
 | results by an artist its fans also like | 4% | 7% | 59%† | 34% |
-| same artists as the catalog-seed results | 3% | 9% | **37%** | 100% |
+| same artists as the catalog-seed results | 3% | 9% | **40%** | 100% |
 
-Songs picked from the search box always come with an artist, and uploads usually do (read from the file's tags, or typed in the upload form's optional "Artist" field): SoundMatch then fetches the artists that fans of that artist also like and takes genre, language and taste from them. Without an artist, genre has to be guessed from the sound alone, which is weak; uploads without tags get the neural guess. † Circular: that list is also the yardstick here.
+Songs picked from the search box always come with an artist, and uploads usually do (read from the file's tags, or typed in the upload form's optional "Artist" field): SoundMatch then fetches the artists that fans of that artist also like and takes genre, language and taste from them: each related artist votes once for genre, narrowed by the genres of the songs the neural model hears as closest (right genre for 83% of test songs, against 73% for a plain vote). Without an artist, genre has to be guessed from the sound alone, which is weak; uploads without tags get the neural guess. † Circular: that list is also the yardstick here.
 
 Tempo for analysed audio uses a flat prior over 40–220 BPM; the beat tracker's default leans towards 120 BPM and agreed with the catalog for only 69% of test previews (now 91%). When Deezer lists a song's BPM (about a third of songs) that is used instead: it agreed with the catalog every time. The remaining tempo misses come from previews whose beat is heard at the wrong ratio (3:2), which strict fit then enforces.
 
