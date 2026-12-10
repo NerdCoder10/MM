@@ -559,15 +559,21 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
             out.append({**song, "confidence": 0.3 if did in sound_alike else 0.15, "kind": "words",
                         "why": "Matches the words you entered" + (" and sounds alike" if did in sound_alike else "")})
             seen.add(did)
+    # With a sure match, a few alternatives are enough.
+    sure = bool(out and out[0]["kind"] == "fingerprint" and out[0]["confidence"] >= 0.5)
+    cap = min(8, len(out) + 3) if sure else 8
+    sims = sorted(sound_alike.values(), reverse=True)
+    hi, lo = (sims[0], sims[min(9, len(sims) - 1)]) if sims else (1.0, 0.0)
     for did, sim in sorted(sound_alike.items(), key=lambda kv: -kv[1]):
-        if did in seen or len(out) >= 8:
+        if did in seen or len(out) >= cap:
             continue
         song = _song(eng, did, row_of)
         if song:
-            out.append({**song, "confidence": round(float(np.clip((sim - 0.5) * 0.5, 0.02, 0.25)), 2),
+            # Up to 25%, by how close it is compared with the shortlist.
+            rel = (sim - lo) / (hi - lo + 1e-6)
+            out.append({**song, "confidence": round(float(np.clip(0.05 + 0.2 * rel, 0.03, 0.25)), 2),
                         "kind": "sound", "why": "Sounds very much like your recording (neural listening); "
                                                 "may be another part of this song or a similar one"})
             seen.add(did)
-    return {"seconds": round(seconds, 1), "noise": noise, "found": bool(out and out[0]["kind"] == "fingerprint"
-                                                                        and out[0]["confidence"] >= 0.5),
+    return {"seconds": round(seconds, 1), "noise": noise, "found": sure,
             "candidates": out, "indexed_songs": len(index()), "took_s": round(time.time() - t0, 1)}

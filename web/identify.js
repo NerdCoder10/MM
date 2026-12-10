@@ -120,13 +120,17 @@ async function identify(blob, name) {
 
 function renderNoise(n, seconds) {
   const el = $("#noise");
-  const levelText = { clean: "Clean recording", "some noise": "Some background noise", noisy: "Noisy recording", "very noisy": "Very noisy recording" }[n.level] || n.level;
+  let level = n.level;
+  // The level measures steady noise; on-and-off sounds (talking, a dog) are
+  // named by the classifier instead.
+  if (level === "clean" && n.background.length) level = "some noise";
+  const levelText = { clean: "Clean recording", "some noise": "Some background noise", noisy: "Noisy recording", "very noisy": "Very noisy recording" }[level] || level;
   const sounds = n.background.map((b) =>
     `<li><b>${esc(b.label)}</b>${b.confidence ? ` <span class="muted">${Math.round(b.confidence * 100)}%</span>` : ""}</li>`).join("");
   el.innerHTML = `
     <div class="noise-head">
-      <span class="badge level-${esc(n.level.replace(" ", "-"))}">${esc(levelText)}</span>
-      <span class="muted">${seconds}s recorded · music about ${n.snr_db >= 0 ? esc(n.snr_db) + " dB above" : esc(-n.snr_db) + " dB below"} the background</span>
+      <span class="badge level-${esc(level.replace(" ", "-"))}">${esc(levelText)}</span>
+      <span class="muted">${seconds}s recorded · music about ${n.snr_db >= 0 ? esc(n.snr_db) + " dB above" : esc(-n.snr_db) + " dB below"} the steady background noise</span>
     </div>
     ${sounds ? `<p>Background sounds heard and filtered out before matching:</p><ul class="noise-list">${sounds}</ul>`
              : `<p class="muted">No distinct background sound identified${n.level === "clean" ? "" : "; steady noise was still filtered out"}.</p>`}`;
@@ -145,17 +149,17 @@ function card(c, extra = "") {
     ? `/?seeds=${encodeURIComponent(c.track_id)}`
     : `/?deezer=${encodeURIComponent(c.deezer_id)}&title=${encodeURIComponent(c.title)}`;
   const li = document.createElement("li");
-  li.className = "match";
+  li.className = "idm";
   li.innerHTML = `
-    <div class="match-main">
-      ${c.cover ? `<img class="cover" src="${esc(c.cover)}" alt="" loading="lazy">` : `<div class="cover"></div>`}
-      <div class="match-text">
-        <div class="match-title">${esc(c.title)}</div>
+    <div class="idm-main">
+      ${c.cover ? `<img class="idm-cover" src="${esc(c.cover)}" alt="" loading="lazy">` : `<div class="idm-cover"></div>`}
+      <div class="idm-text">
+        <div class="idm-title">${esc(c.title)}</div>
         <div class="muted">${esc(c.artists)}</div>
         ${extra}
       </div>
     </div>
-    <div class="match-actions">
+    <div class="idm-actions">
       ${c.deezer_id ? `<button class="btn small" data-act="preview">▶ 30 s preview</button>` : ""}
       <button class="btn small" data-act="youtube">▶ YouTube</button>
       <a class="btn small ghost" href="${similar}" target="_blank" rel="noopener">Find similar songs</a>
@@ -180,10 +184,16 @@ function renderMatches(data) {
     const pct = Math.round(m.confidence * 100);
     const extra = `
       <div class="conf"><span class="badge kind-${esc(m.kind)}">${esc(confidenceLabel(m))}</span>
-        <span class="bar"><span style="width:${Math.max(4, pct)}%"></span></span><span class="muted">${pct}%</span></div>
+        <span class="idm-bar"><span style="width:${Math.max(4, pct)}%"></span></span><span class="muted">${pct}%</span></div>
       <div class="why muted">${esc(m.why)}${m.at_s != null && m.kind === "fingerprint" ? ` · at ${esc(m.at_s)}s into the preview` : ""}</div>`;
     const li = card(m, extra);
     if (i === 0 && data.found) li.classList.add("best");
+    if (i === 1 && data.found) {
+      const h = document.createElement("li");
+      h.className = "others-title";
+      h.textContent = "Not it? Other possibilities";
+      list.appendChild(h);
+    }
     list.appendChild(li);
   });
   wrap.hidden = false;
