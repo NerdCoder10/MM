@@ -85,3 +85,13 @@ def test_confidence_scale():
     assert identify.confidence(5, 4) == 0
     assert identify.confidence(25, 4) > 0.9
     assert identify.confidence(12, 4) > identify.confidence(9, 4)
+
+
+def test_lyric_video_titles_are_split_into_artist_and_title():
+    from soundmatch.lyrics_search import split_title
+
+    assert split_title("Queen – Bohemian Rhapsody (Official Video Remastered)") == ("Queen", "Bohemian Rhapsody")
+    assert split_title("Luis Fonsi ‒ Despacito (Lyrics / Lyric Video) ft. Daddy Yankee") == ("Luis Fonsi", "Despacito")
+    assert split_title("Adele - Hello (Lyrics) \"hello from the other side\"")[1].startswith("Hello")
+    assert split_title("Atif Aslam - Dil Diyan Gallan (Lyrics) | Tiger Zinda Hai") == ("Atif Aslam", "Dil Diyan Gallan")
+    assert split_title("Relaxing piano music for studying") is None

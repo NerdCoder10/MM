@@ -262,7 +262,9 @@ $("#find-form").addEventListener("submit", async (e) => {
   try {
     const hits = await api(`/api/find?q=${encodeURIComponent(q)}&limit=10`);
     list.innerHTML = hits.length ? "" : `<li class="muted">Nothing found. Try fewer or different words.</li>`;
-    hits.forEach((h) => list.appendChild(card(h, h.in_catalog ? "" : `<div class="muted small">Not in the catalog yet: SoundMatch will listen to it</div>`)));
+    hits.forEach((h) => list.appendChild(card(h,
+      (h.lyrics ? `<div class="small"><span class="badge kind-words">Matches the lyrics you typed</span></div>` : "")
+      + (h.in_catalog ? "" : `<div class="muted small">Not in the catalog yet: SoundMatch will listen to it</div>`))));
   } catch (err) {
     list.innerHTML = `<li class="muted">${esc(err.message)}</li>`;
   }

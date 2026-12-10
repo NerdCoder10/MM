@@ -614,10 +614,15 @@ def find_song(q: str, limit: int = 10):
     eng = engine()
     idx = eng.deep_index
     out, seen = [], {}
-    with ThreadPoolExecutor(2) as pool:
+    from . import lyrics_search
+
+    with ThreadPoolExecutor(3) as pool:
         dz = pool.submit(deezer.search_tracks, q, 12)
+        # Three words or more may be a line of the lyrics.
+        ly = pool.submit(lyrics_search.search, q, 3) if len(q.split()) >= 3 else None
         cat = eng.search(q, limit=limit)
         dz_hits = dz.result()
+        ly_hits = ly.result() if ly else []
     for rank, c in enumerate(cat):
         key = (base_title(c["title"]), normalize(c["main_artist"]))
         did = int(idx.deezer_id[c["row"]]) if idx is not None and idx.deezer_id[c["row"]] > 0 else None
@@ -636,6 +641,18 @@ def find_song(q: str, limit: int = 10):
         seen[key] = len(out)
         out.append({"title": h["title"], "artists": h["artist"], "cover": h.get("cover"), "track_id": f"dz:{h['id']}",
                     "deezer_id": h["id"], "in_catalog": False, "score": score})
+    for h in ly_hits:
+        key = (base_title(h["title"] or ""), normalize(h["artist"] or ""))
+        # Several lyric videos agreeing is strong evidence: rank it first.
+        score = 1.0 + min(h["votes"], 5) / 5
+        if key in seen:
+            item = out[seen[key]]
+            item["score"] = max(item["score"], score)
+            item["lyrics"] = True
+            continue
+        seen[key] = len(out)
+        out.append({"title": h["title"], "artists": h["artist"], "cover": h.get("cover"), "track_id": f"dz:{h['deezer_id']}",
+                    "deezer_id": h["deezer_id"], "in_catalog": False, "score": score, "lyrics": True})
     out.sort(key=lambda x: -x["score"])
     return out[:limit]
 

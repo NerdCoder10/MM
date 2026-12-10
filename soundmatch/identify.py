@@ -471,10 +471,14 @@ def _song(eng, deezer_id: int, row_of: dict) -> dict | None:
 def _hint_candidates(eng, hint: str) -> list[dict]:
     """Songs that fit words the listener remembers (title, artist or a line).
     Catalog matches first, then Deezer's search, which also knows newer songs."""
-    from . import deezer
+    from . import deezer, lyrics_search
 
     out, seen = [], set()
     idx = eng.deep_index
+    if len(hint.split()) >= 3:  # maybe a line of the lyrics
+        for h in lyrics_search.search(hint, limit=3):
+            seen.add(((h["title"] or "").lower(), (h["artist"] or "").lower()))
+            out.append({"deezer_id": h["deezer_id"], "row": None})
     for c in eng.search(hint, limit=6):
         did = int(idx.deezer_id[c["row"]]) if idx is not None and idx.deezer_id[c["row"]] > 0 else 0
         key = (c["title"].lower(), c["main_artist"].lower())
