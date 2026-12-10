@@ -89,6 +89,8 @@ Without the fingerprint index, Identify still works through the neural shortlist
 | household & people (vacuum, clapping, dog…) | 97% | 94% | 89% |
 | talking, through a phone-like mic (300–3400 Hz) | 97% | 99% | 94% |
 
+**Naming the background sound** (`python scripts/train_noise.py` reports this on held-out sounds and songs): with false alarms on plain music kept at 5%, it names the right one of 37 background sounds in 76% of clips where the noise is louder than the music, 64% where they are about equally loud, and 32% where the music is clearly louder (quiet background sounds are hard to hear under music, and also matter least for matching). A small neural network on top of the neural audio model did 10–20 points better than a linear classifier, and much better than matching the sound against text labels alone (26%).
+
 A song counts as found only when its fingerprint score is clearly above chance: no song that wasn't playing scored that high in tests. With 10 s recordings the numbers are 1–5 points lower. Broadband noise louder than the music (heavy rain, wind on the mic) is the hardest case: it buries the spectral peaks themselves, and a stronger noise gate didn't help. Getting closer to the speaker helps most.
 
 **What it can't do:** a song is matched against its 30 s preview, so a recording from another part of the song is only found by its sound (listed as "Sounds like", with previews to check) or by your words. Live versions, covers and humming don't fingerprint-match the studio recording.
