@@ -61,34 +61,36 @@ docker run -p 8000:8000 -v soundmatch-cache:/app/data/deep_cache soundmatch   # 
 
 `python scripts/evaluate.py` compares SoundMatch with plain nearest neighbours on the raw descriptors, over 300 random seed songs (top 10 each; seeds that have audio in the index and a related-artists list):
 
-| | baseline | SoundMatch | + same language | + deep listening | + fans also like (default) |
-|---|---|---|---|---|---|
-| results by an artist the seed's fans also like* | 3% | 17% | 17% | 18% | **26%** |
-| results sharing the seed's style genre | 10% | **96%** | 95% | 93% | 93% |
-| results in the same language/scene | 59% | 97% | **99%** | 99% | 99% |
-| results at a matching tempo | 80% | 86% | 86% | **92%** | 88% |
-| neural sound similarity to the seed | 0.81 | 0.83 | 0.83 | 0.87 | **0.87** |
-| distinct artists in 10 results | 9.6 | **10** | **10** | **10** | **10** |
+| | baseline | SoundMatch | + same language | + deep listening | + fans also like | + strict fit (default) |
+|---|---|---|---|---|---|---|
+| results by an artist the seed's fans also like* | 3% | 17% | 17% | 18% | 46% | **36%** |
+| results sharing the seed's style genre | 10% | 96% | 95% | 93% | 90% | **98%** |
+| results in the same language/scene | 59% | 97% | 99% | 99% | 99% | **100%** |
+| results at a matching tempo (within 8%) | 80% | 86% | 86% | 92% | 60% | **99%** |
+| neural sound similarity to the seed | 0.81 | 0.83 | 0.83 | 0.87 | 0.87 | 0.87 |
+| distinct artists in 10 results | 9.6 | **10** | **10** | **10** | **10** | **10** |
 
-\* The closest offline stand-in for "someone who likes the seed will like this": Deezer's list of artists related to the seed's artist, which comes from real listening. It is measured hold-out: when ranking, SoundMatch never sees that list, only links from *other* artists. A result outside the list can still be a great pick (the list holds 20 artists), so treat this as a relative measure.
+\* The closest offline stand-in for "someone who likes the seed will like this": Deezer's list of artists related to the seed's artist, which comes from real listening. It is measured hold-out: when ranking, SoundMatch never sees that list, only links from *other* artists. A result outside the list can still be a great pick (the list holds 20 artists, many of them not in the catalog), so 100% is out of reach for this one; treat it as a relative measure.
 
-Listener links cost a little tempo accuracy (92% → 88%) for a 40% gain in results that fans actually play. Deep listening and listener links each removed out-of-place picks in spot checks: Nirvana returns Stone Temple Pilots and Weezer instead of a Spanish-language rock song, and Robyn returns CHVRCHES, Tove Lo and Pet Shop Boys instead of Swedish rap.
+**Strict fit:** when at least 30 different artists qualify, results come only from songs that share the seed's tempo (within 8%, half/double time allowed), a style genre and its language. If too few qualify, it relaxes tempo first, then genre. This let listener links count four times as much (`FANS_WEIGHT` 2.0): on their own they pulled tempo down to 60%; inside the strict fit, tempo stays at 99%. Results are a little looser on mood (average valence gap 0.15 instead of 0.12).
 
 ### Songs outside the catalog
 
-`python scripts/evaluate_outside.py` takes 80 catalog songs, analyses their 30 s previews as if they were new releases, and checks the results against what is known about the real song:
+`python scripts/evaluate_outside.py` takes 60 catalog songs, analyses their 30 s previews as if they were new releases, and checks the results against what is known about the real song:
 
 | | artist unknown (upload without tags) | + neural genre | artist known (search pick or tagged upload) | same song as a catalog seed |
 |---|---|---|---|---|
-| results sharing the song's style genre | 12% | 22% | **74%** | 94% |
-| results in the same language | 67% | 68% | **94%** | 100% |
-| results at a matching tempo | 92% | 90% | **84%** | 89% |
-| results by an artist its fans also like | 3% | 5% | 42%† | 27% |
-| same artists as the catalog-seed results | 5% | 9% | **34%** | 100% |
+| results sharing the song's style genre | 14% | 28% | **75%** | 97% |
+| results in the same language | 68% | 68% | **90%** | 100% |
+| results at a matching tempo | 83% | 84% | **82%** | 98% |
+| results by an artist its fans also like | 4% | 7% | 59%† | 34% |
+| same artists as the catalog-seed results | 3% | 9% | **37%** | 100% |
 
 Songs picked from the search box always come with an artist, and uploads usually do (read from the file's tags, or typed in the upload form's optional "Artist" field): SoundMatch then fetches the artists that fans of that artist also like and takes genre, language and taste from them. Without an artist, genre has to be guessed from the sound alone, which is weak; uploads without tags get the neural guess. † Circular: that list is also the yardstick here.
 
-Tempo for analysed audio uses a flat prior over 40–220 BPM; the beat tracker's default leans towards 120 BPM and agreed with the catalog for only 69% of test previews (now 85%).
+Tempo for analysed audio uses a flat prior over 40–220 BPM; the beat tracker's default leans towards 120 BPM and agreed with the catalog for only 69% of test previews (now 91%). When Deezer lists a song's BPM (about a third of songs) that is used instead: it agreed with the catalog every time. The remaining tempo misses come from previews whose beat is heard at the wrong ratio (3:2), which strict fit then enforces.
+
+Language comes from the related artists' songs plus a text model that reads the title and artist name ("Vou Por Aí" is Portuguese, "Mi gin tonic" Spanish). It is the catalog's own language model, so it may know a catalog artist's name; for a brand-new artist the language figure is likely a few points lower.
 
 ### Refine (👍/👎)
 
@@ -96,11 +98,12 @@ Tempo for analysed audio uses a flat prior over 40–220 BPM; the beat tracker's
 
 | Metric | Round 1 | Next 10 | Refined |
 |---|---|---|---|
-| Fans also like the artist | 25% | 24% | 31% |
-| Genre match | 93% | 91% | 94% |
-| Tempo match | 88% | 78% | 74% |
+| Fans also like the artist | 35% | 29% | **34%** |
+| Genre match | 97% | 97% | 97% |
+| Language match | 100% | 100% | 100% |
+| Tempo match | 99% | 97% | 96% |
 
-A 👎 drops that artist's other songs but doesn't push down everything that sounds like it. A softer penalty found more fan-linked songs, but genre fell to 80% and tempo to 50%, so it was dropped. A 👍 counts as half a seed (`LIKED_WEIGHT`).
+A 👎 drops that artist's other songs but doesn't push down everything that sounds like it (a penalty on similar sound collapsed tempo to 50%). A 👍 counts as half a seed (`LIKED_WEIGHT`), but tempo, genre and language are still matched to the songs you started from. 👍'd artists' other songs count as fan picks, and an artist that fans of several 👍'd artists like ranks higher with each link.
 
 **What no system can do:** guarantee that you'll like *every* result. Taste depends on lyrics, memories, and artists you already know, and audio doesn't capture those. Three things get you closest: add 2–5 songs you love as seeds, keep deep listening on, and rate results with 👍/👎, then press **Refine**.
 

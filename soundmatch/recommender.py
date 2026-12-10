@@ -478,8 +478,10 @@ class Recommender:
         fans = None
         if fw > 0 and self.related is not None and self.related.available:
             holdout = self._seed_artist_names([sd for sd in seeds if sd.weight >= 1]) if opts.fans_holdout else ()
-            fans = self.related.scores(self._seed_artist_names(seeds), holdout=holdout,
-                                       extra=[a for sd in seeds for a in sd.related])
+            main = [sd for sd in seeds if sd.weight >= 1] or seeds
+            fans = self.related.scores(self._seed_artist_names(main), holdout=holdout,
+                                       extra=[a for sd in main for a in sd.related],
+                                       liked=self._seed_artist_names([sd for sd in seeds if sd not in main]))
         if fans is not None:
             parts["fans"] = fans
             # Move a linked song part of the way towards a perfect score.

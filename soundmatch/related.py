@@ -73,7 +73,7 @@ class Related:
         """Whether there are listener links for any of these artists."""
         return any(self.covered[i] for i in self.artist_ids(names))
 
-    def scores(self, seed_artists, holdout=(), extra=()) -> np.ndarray | None:
+    def scores(self, seed_artists, holdout=(), extra=(), liked=()) -> np.ndarray | None:
         """Per song, 0..1: 1 = an artist fans of the seed artists also like,
         TWO_HOP = liked by fans of those, 0 = no link. None if the seed
         artists have no links at all.
@@ -82,7 +82,10 @@ class Related:
         from other artists (to evaluate honestly against those lists); True
         means all the seed artists.
         extra: artists linked directly to the seed by other means (Deezer's
-        list for a seed artist who is not in the catalog)."""
+        list for a seed artist who is not in the catalog).
+        liked: artists of songs the user rated 👍. They count fully
+        themselves; an artist their fans like gains half the way to 1 per 👍'd
+        artist linking to it (1 link 0.5, 2 links 0.75, ...)."""
         ids = self.artist_ids(seed_artists)
         adj = self.adj
         if holdout is True:
@@ -93,7 +96,8 @@ class Related:
                 out.rows[i], out.data[i] = [], []
             adj = self._symmetric(out.tocsr())
         extra_ids = self.artist_ids(extra)
-        if not extra_ids and (not ids or not any(adj[i].nnz for i in ids)):
+        liked_ids = [i for i in self.artist_ids(liked) if i not in set(ids)]
+        if not extra_ids and not liked_ids and (not ids or not any(adj[i].nnz for i in ids)):
             return None
         v = np.zeros(adj.shape[0], dtype=np.float32)
         v[ids] = 1
@@ -102,6 +106,13 @@ class Related:
         two = np.asarray(adj @ direct.astype(np.float32)).ravel() > 0
         artist_score = np.where(direct, 1.0, np.where(two, TWO_HOP, 0.0)).astype(np.float32)
         artist_score[ids] = 1.0  # the seed artists themselves
+        if liked_ids:
+            u = np.zeros(adj.shape[0], dtype=np.float32)
+            u[liked_ids] = 1
+            links = np.asarray(adj @ u).ravel()
+            support = 1 - 0.5 ** links
+            artist_score = artist_score + (1 - artist_score) * support
+            artist_score[liked_ids] = 1.0
         # A song gets the best score among its credited artists.
         m = self.song_artists.multiply(artist_score[None, :]).tocsr()
         return np.asarray(m.max(axis=1).todense()).ravel().astype(np.float32)
