@@ -30,7 +30,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from evaluate import metrics  # noqa: E402
 
-from soundmatch import calibration, deep, deezer, related, server  # noqa: E402
+from soundmatch import deep, deezer, related, server  # noqa: E402
 from soundmatch.catalog import normalize  # noqa: E402
 from soundmatch.recommender import RecommendOptions  # noqa: E402
 
@@ -72,7 +72,8 @@ def main():
         # A truly new song's artist has no songs in the index: hide them.
         hidden = np.flatnonzero((eng.artist_keys == eng.artist_keys[s]) & idx.has)
         idx.has[hidden] = False
-        feats, _ = calibration.features_from_analysis(ext["raw"])
+        ext = server._with_bpm(key, ext, int(idx.deezer_id[s]))
+        feats, _ = server._features(ext)
         # Identify the song (so its other versions are not recommended) without
         # revealing the artist to the genre / language / fans lookups.
         feats = {**feats, "track_name": title, "title_key": normalize(title), "artist_key": normalize(artist)}

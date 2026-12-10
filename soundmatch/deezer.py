@@ -212,6 +212,7 @@ def _pack(hit: dict) -> dict:
         "cover": hit.get("album", {}).get("cover_medium"),
         "link": hit.get("link"),
         "rank": hit.get("rank") or 0,  # Deezer popularity; hit songs are ~400k+
+        "bpm": hit.get("bpm"),  # only from the track lookup, not search; 0 = unknown
     }
 
 

@@ -71,3 +71,22 @@ def test_only_other_artists(eng):
     recs = eng.recommend([eng.seed_from_row(seed["row"])],
                          RecommendOptions(count=10, include_seed_artist=False))
     assert all(r["main_artist"] != "Eminem" for r in recs)
+
+
+def test_strict_fit_keeps_tempo_genre_and_language(eng):
+    df = eng.df
+    rng = np.random.default_rng(5)
+    for row in rng.choice(np.flatnonzero(df["popularity"].to_numpy() >= 50), 5, replace=False):
+        seed = eng.seed_from_row(int(row))
+        tempo_ok, genre_ok, scene_ok = eng._fit_checks(seed)
+        recs = eng.recommend([seed], RecommendOptions(count=10))
+        rows = [r["row"] for r in recs]
+        assert len(rows) == 10
+        assert tempo_ok[rows].all() and genre_ok[rows].all() and scene_ok[rows].all()
+
+
+def test_strict_fit_relaxes_when_too_few_songs_fit(eng):
+    seed = eng.seed_from_row(0)
+    blocked = np.ones(len(eng.df), dtype=bool)
+    blocked[:5] = False  # only five songs left: nothing can meet the artist minimum
+    assert eng._strict_fit([seed], blocked, 10).all()

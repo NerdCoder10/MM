@@ -63,6 +63,11 @@ LIKED_WEIGHT = 0.5
 ORIGIN_GENRES = {"swedish", "german", "french", "british"}
 # "Fans also like" (related.py): how far a listener link lifts a song.
 FANS_WEIGHT = 0.5
+# Strict fit: results must share tempo (within this many octaves, about 8%),
+# a style genre and the language of the songs you picked, as long as at least
+# STRICT_MIN_ARTISTS different artists qualify.
+STRICT_TEMPO = float(np.log2(1.08))
+STRICT_MIN_ARTISTS = 30
 
 NOVELTY_GENRES = {"children", "kids", "comedy"}
 HOLIDAY_RE = (r"\b(?:christmas|xmas|jingle|santa|sleigh|rudolph|mistletoe|navidad|"
@@ -114,6 +119,9 @@ class RecommendOptions:
     # Evaluation only: ignore the main seeds' own related lists (not those of
     # songs the user liked, which are fair game).
     fans_holdout: bool = False
+    # Keep results to songs matching the seeds' tempo, genre and language
+    # when enough of them exist (see Recommender._strict_fit).
+    strict: bool = True
 
 
 def core_title(title: str) -> str:
@@ -190,6 +198,7 @@ class Recommender:
 
         self.related = Related(df)  # listener links; empty until built
         self.scene = propagate_scenes(self)
+        self.scene_main = self.scene.argmax(axis=1)
         text = (df["track_name"] + " " + df["album_name"].fillna("")).str.lower()
         self.holiday = text.str.contains(HOLIDAY_RE, regex=True).to_numpy()
 
@@ -517,6 +526,8 @@ class Recommender:
             blocked |= (self.pop > 45) | (self.pop < 10)
         if opts.min_genre > 0:
             blocked |= parts["genre"] < opts.min_genre
+        if opts.strict:
+            blocked |= ~self._strict_fit(seeds, blocked, count)
         final[blocked] = -np.inf
 
         pool_size = max(400, deep_pool if deep_all is not None else 0)
@@ -604,6 +615,54 @@ class Recommender:
                     info["why"] = ["Sounds alike (neural listening)"] + info["why"][:3]
             results.append(info)
         return results
+
+    def _fit_checks(self, seed: Seed) -> list[np.ndarray]:
+        """Same tempo (within 8%, half/double time allowed), a shared style
+        genre, and the same language scene as one seed."""
+        n = len(self.df)
+        checks = []
+        f = seed.features
+        if "tempo" not in seed.neutral and f.get("tempo"):
+            lt = np.log2(np.clip(f["tempo"], 30, 250))
+            diff = np.abs(self.log_tempo - lt)
+            checks.append(np.minimum(diff, np.abs(diff - 1)) < STRICT_TEMPO)
+        else:
+            checks.append(np.ones(n, dtype=bool))
+        aff = seed.genres_affinity
+        if "genre" not in seed.neutral and aff is not None and aff.max() > 0:
+            # The seed's own style genres (origin tags count half, so they
+            # drop out here unless there is nothing else).
+            top = aff >= 0.95 * aff.max()
+            checks.append((self.M[:, top] > 0).any(axis=1))
+        else:
+            checks.append(np.ones(n, dtype=bool))
+        if seed.scene is not None:
+            checks.append(self.scene_main == int(np.argmax(seed.scene)))
+        else:
+            checks.append(np.ones(n, dtype=bool))
+        return checks
+
+    def _strict_fit(self, seeds: list[Seed], blocked: np.ndarray, count: int) -> np.ndarray:
+        """Songs that match the songs you picked on tempo, genre and language.
+
+        Rated 👍 songs are only taste hints: the fit is measured against
+        the songs you started from. With several seeds a song may fit any one
+        of them. When too few songs (by distinct artists) pass every check,
+        it relaxes: tempo goes first, then genre; language is kept longest."""
+        core = [s for s in seeds if s.weight >= 1] or seeds
+        per_seed = [self._fit_checks(s) for s in core]
+        need = max(STRICT_MIN_ARTISTS, 2 * count)
+        open_ = ~blocked
+        for keep in ((0, 1, 2), (1, 2), (2,), ()):
+            ok = np.zeros(len(self.df), dtype=bool)
+            for checks in per_seed:
+                m = np.ones(len(self.df), dtype=bool)
+                for k in keep:
+                    m &= checks[k]
+                ok |= m
+            if len(np.unique(self.artist_keys[ok & open_])) >= need:
+                return ok
+        return np.ones(len(self.df), dtype=bool)
 
     def _seed_artist_names(self, seeds: list[Seed]) -> list[str]:
         names = []

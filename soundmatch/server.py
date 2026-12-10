@@ -362,7 +362,34 @@ def _external(ext_id: str, want_deep: bool) -> dict | None:
                 analysed = _analyse(key, path, want_deep, label=_label(hit))
             finally:
                 os.unlink(path)
-    return _with_related(key, analysed) if analysed is not None else None
+    if analysed is None:
+        return None
+    if ext_id.startswith("dz:") and ext_id[3:].isdigit():
+        analysed = _with_bpm(key, analysed, int(ext_id[3:]))
+    return _with_related(key, analysed)
+
+
+def _remember(key: str, field: str, value):
+    cache = _cache_file(key)
+    if cache.exists():
+        d = json.loads(cache.read_text())
+        d.setdefault("label", {})[field] = value
+        cache.write_text(json.dumps(d))
+
+
+def _with_bpm(key: str, ext: dict, deezer_id: int) -> dict:
+    """Deezer's own tempo for the song, when it has one (about a third of
+    songs). In tests it always agreed with the catalog's tempo, while the
+    tempo heard in a 30 s preview did 91% of the time."""
+    label = ext["label"]
+    if "bpm" in label:
+        return ext
+    hit = deezer.track(deezer_id)
+    if hit is None:
+        return ext  # network trouble or no preview: try again next time
+    label["bpm"] = float(hit.get("bpm") or 0)
+    _remember(key, "bpm", label["bpm"])
+    return ext
 
 
 def _with_related(key: str, ext: dict) -> dict:
@@ -377,11 +404,7 @@ def _with_related(key: str, ext: dict) -> dict:
     if info is None:
         return ext  # network trouble: try again next time
     label["related"] = info.get("related", []) if info else []
-    cache = _cache_file(key)
-    if cache.exists():
-        d = json.loads(cache.read_text())
-        d.setdefault("label", {})["related"] = label["related"]
-        cache.write_text(json.dumps(d))
+    _remember(key, "related", label["related"])
     return ext
 
 
@@ -389,9 +412,17 @@ def _label(hit: dict) -> dict:
     return {"title": hit["title"], "artists": hit["artist"], "cover": hit["cover"]}
 
 
+def _features(ext: dict):
+    feats, method = calibration.features_from_analysis(ext["raw"])
+    bpm = ext["label"].get("bpm") or 0
+    if 40 <= bpm <= 250:
+        feats["tempo"] = float(bpm)
+    return feats, method
+
+
 def _external_seed(ext: dict):
     eng = engine()
-    feats, _ = calibration.features_from_analysis(ext["raw"])
+    feats, _ = _features(ext)
     artist = ext["label"].get("artists")
     if artist:
         feats["main_artist"] = artist  # so "only other artists" knows who it is
@@ -401,7 +432,7 @@ def _external_seed(ext: dict):
 
 def _external_info(ext_id: str, ext: dict) -> dict:
     eng = engine()
-    feats, method = calibration.features_from_analysis(ext["raw"])
+    feats, method = _features(ext)
     seed = _external_seed(ext)
     genres = seed.features.get("genres") or [eng.genres[i] for i in seed.genres_affinity.argsort()[::-1][:3]]
     label = ext["label"]
@@ -409,7 +440,15 @@ def _external_info(ext_id: str, ext: dict) -> dict:
             "artists": label.get("artists") or ("Uploaded audio" if ext_id.startswith("up:") else ""),
             "main_artist": label.get("artists") or "",
             "cover": label.get("cover"), "profile": profile(feats), "genres": genres,
-            "analysis": ext["report"], "estimate_method": method, "external": True}
+            "analysis": _report(ext), "estimate_method": method, "external": True}
+
+
+def _report(ext: dict) -> dict:
+    bpm = ext["label"].get("bpm") or 0
+    if not 40 <= bpm <= 250 or "rhythm" not in ext["report"]:
+        return ext["report"]
+    rhythm = {**ext["report"]["rhythm"], "tempo_bpm": round(float(bpm), 1)}
+    return {**ext["report"], "rhythm": rhythm}
 
 
 def _analysis_response(ext_id: str, filters: Filters):

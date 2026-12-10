@@ -90,14 +90,14 @@ def main():
     print(f"{len(seeds)} seeds; deep index: {'none' if idx is None else int(idx.has.sum())} songs; "
           f"related lists: {int(eng.related.has_list.sum())} artists")
 
-    def system(fans_weight=0.0, deep_on=False, same_language=False):
+    def system(fans_weight=0.0, deep_on=False, same_language=False, strict=False):
         def run(s):
             deep_all = None
             if deep_on:
                 deep_all = deep.similarity_array(idx.vec @ idx.vec[s]).astype(np.float32)
                 deep_all[~idx.has] = np.nan
             recs = eng.recommend([eng.seed_from_row(int(s))],
-                                 RecommendOptions(count=10, same_language=same_language, fans_holdout=True),
+                                 RecommendOptions(count=10, same_language=same_language, fans_holdout=True, strict=strict),
                                  deep_all=deep_all, fans_weight=fans_weight)
             return [r["row"] for r in recs]
         return run
@@ -112,6 +112,7 @@ def main():
         cols.append(("+deep", system(deep_on=True, same_language=True)))
     if eng.related.available:
         cols.append(("+fans", system(fans_weight=None, deep_on=idx is not None, same_language=True)))
+    cols.append(("+strict", system(fans_weight=None, deep_on=idx is not None, same_language=True, strict=True)))
     results = {name: [metrics(eng, s, fn(s), idx) for s in seeds] for name, fn in cols}
 
     print(f"{'metric':<14}" + "".join(f"{n:>12}" for n, _ in cols))
