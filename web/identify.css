@@ -56,3 +56,4 @@ button.link { background: none; border: 0; color: var(--accent-2); cursor: point
 .id-foot { color: var(--muted); font-size: 13px; line-height: 1.5; white-space: normal; }
 .id-foot a { color: var(--accent-2); }
 .others-title { margin: 18px 0 0; font-size: 15px; color: var(--muted); font-weight: 600; }
+.yt-open { color: var(--accent-2); font-weight: 600; }

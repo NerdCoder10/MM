@@ -237,9 +237,12 @@ async function showYouTube(li, query, btn) {
       box.innerHTML = `
         <div class="yt"><iframe src="https://www.youtube-nocookie.com/embed/${esc(v.id)}?autoplay=0&rel=0" title="${esc(v.title)}"
           allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe></div>
-        ${others ? `<p class="hint">Other videos: ${others}</p>` : ""}`;
+        <p class="hint"><a class="yt-open" href="https://www.youtube.com/watch?v=${esc(v.id)}" target="_blank" rel="noopener">Open on YouTube ↗</a>
+          <span class="muted">(if the video says it's unavailable here, the label only allows playing it on YouTube)</span>
+          ${others ? `<br>Other videos: ${others}` : ""}</p>`;
       box.querySelectorAll("[data-v]").forEach((b) => b.addEventListener("click", () => {
         box.querySelector("iframe").src = `https://www.youtube-nocookie.com/embed/${b.dataset.v}?autoplay=1&rel=0`;
+        box.querySelector(".yt-open").href = `https://www.youtube.com/watch?v=${b.dataset.v}`;
       }));
     }
     box.dataset.loaded = "1";
