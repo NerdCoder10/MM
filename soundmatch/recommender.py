@@ -476,7 +476,7 @@ class Recommender:
         if fans is not None:
             parts["fans"] = fans
             # Move a linked song part of the way towards a perfect score.
-            lift = fw * fans * (0.4 + 0.6 * parts["genre"]) * (0.4 + 0.6 * parts["sound"])
+            lift = np.minimum(fw * fans * (0.4 + 0.6 * parts["genre"]) * (0.4 + 0.6 * parts["sound"]), 0.95)
             final = final + lift * (1 - np.clip(final, 0, 1))
 
         deep_scores: dict[int, float] = {}
