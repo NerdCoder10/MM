@@ -129,3 +129,39 @@ def test_heard_words_drop_stock_phrases_and_loops():
     assert clean("jealousy, turning saints into the sea, jealousy, jealousy, jealousy") == \
         "jealousy turning saints into the sea jealousy"
     assert clean("Picture, picture, smile for the picture") == "picture smile for the picture"
+
+
+def test_pack_cache_merges_into_the_main_table(tmp_path):
+    main, cache = tmp_path / "fp", tmp_path / "cache"
+    songs = {500 + k: identify.hashes(song(k)) for k in range(6)}
+    identify.FingerprintIndex.write_main(main, {d: songs[d] for d in (500, 501, 502)})
+    live = identify.FingerprintIndex(main, cache)
+    for d in (503, 504, 505):
+        live.add(d, *songs[d])  # written to the cache
+    assert identify.pack_cache(main, cache, chunk=5_000) == 3  # small chunks: many merge steps
+    assert not list(cache.glob("*.npz"))
+    packed = identify.FingerprintIndex(main, cache)
+    assert len(packed) == 6 and not packed._extra
+    assert np.all(np.diff(packed.main.h.astype(np.int64)) >= 0)  # still sorted
+    ref = identify.FingerprintIndex.write_main(tmp_path / "ref", songs) or identify.FingerprintIndex(tmp_path / "ref", cache)
+    assert packed.main.h.size == ref.main.h.size
+    for d in songs:  # every song is found at the right place
+        clip = song(d - 500)[SR * 6: SR * 12]
+        best = packed.match(*identify.hashes(clip))[0]
+        assert best["deezer_id"] == d and abs(best["offset_s"] - 6.0) < 0.2
+
+
+def test_index_reloads_after_repack(tmp_path, monkeypatch):
+    main, cache = tmp_path / "fp", tmp_path / "cache"
+    identify.FingerprintIndex.write_main(main, {1: identify.hashes(song(1))})
+    monkeypatch.setattr(identify, "DB_PATH", main)
+    monkeypatch.setattr(identify, "CACHE_DIR", cache)
+    monkeypatch.setattr(identify, "_index", None)
+    monkeypatch.setattr(identify, "_index_stamp", {"checked": 0.0, "mtime": None, "for": None})
+    first = identify.index()
+    assert first.has(1) and identify.index() is first
+    first.add(2, *identify.hashes(song(2)))
+    identify.pack_cache()
+    identify._index_stamp["checked"] -= 120  # a minute has passed
+    second = identify.index()
+    assert second is not first and second.has(2) and not second._extra

@@ -113,6 +113,9 @@ const normTitle = (t) => String(t).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " "
 
 function renderSuggest(hits, outside, q) {
   const list = $("#suggest");
+  // A slow answer for text that is no longer in the box (a song was picked,
+  // or the box was cleared) must not reopen the list.
+  if ($("#q").value.trim() !== q) return;
   state.activeIndex = -1;
   const catalogHtml = hits.map((h) => `<li data-id="${esc(h.track_id)}" role="option">
       <div><div class="s-title">${esc(h.title)}</div><div class="s-artist">${esc(h.artists)}</div></div>
@@ -143,6 +146,7 @@ function renderSuggest(hits, outside, q) {
     const id = li.dataset.id;
     if (id.startsWith("dz:")) {
       const h = outside.find((o) => `dz:${o.deezer_id}` === id);
+      searchSeq++;
       $("#suggest").hidden = true;
       $("#q").value = "";
       analyzeOutside(h);
@@ -153,6 +157,7 @@ function renderSuggest(hits, outside, q) {
 }
 
 function addSeed(song) {
+  searchSeq++; // drop answers to searches still under way
   $("#suggest").hidden = true;
   $("#q").value = "";
   if (state.seeds.some((s) => s.track_id === song.track_id) || state.seeds.length >= 5) return;

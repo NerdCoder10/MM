@@ -264,8 +264,9 @@ class FingerprintIndex:
     fingerprinted later (on the spot, during identification) are kept as
     small files in data/fp_cache/ and held in a second, in-memory table."""
 
-    def __init__(self, path: Path = DB_PATH, cache_dir: Path = CACHE_DIR):
-        self.path, self.cache_dir = Path(path), Path(cache_dir)
+    def __init__(self, path: Path | None = None, cache_dir: Path | None = None):
+        self.path = Path(path if path is not None else DB_PATH)
+        self.cache_dir = Path(cache_dir if cache_dir is not None else CACHE_DIR)
         self._lock = threading.Lock()
         self.main = _Table.empty()
         self.extra = _Table.empty()
@@ -372,16 +373,122 @@ class FingerprintIndex:
             os.replace(tmp, path / f"{name}.npy")
 
 
+def pack_cache(path: Path | None = None, cache_dir: Path | None = None, chunk: int = 8_000_000) -> int:
+    """Merge the songs in data/fp_cache/ into the memory-mapped main table.
+
+    The main table is sorted by hash, and so are the new songs, so they are
+    merged in a single streamed pass straight to disk (little memory, even
+    with the full 40,000-song table). Returns the number of songs added."""
+    path = Path(path if path is not None else DB_PATH)
+    cache_dir = Path(cache_dir if cache_dir is not None else CACHE_DIR)
+    old = FingerprintIndex(path, cache_dir=path / "__none__")
+    files, new = {}, {}
+    for f in sorted(cache_dir.glob("*.npz")) if cache_dir.exists() else []:
+        try:
+            did = int(f.stem)
+        except ValueError:
+            continue
+        files[did] = f
+        if did not in old._main_ids and did not in new:
+            try:
+                d = np.load(f)
+                new[did] = (d["h"].astype(np.uint32), d["t"].astype(np.int16))
+            except (OSError, ValueError, KeyError):
+                continue
+    if not new:
+        for f in files.values():
+            f.unlink(missing_ok=True)
+        return 0
+    if not old._main_ids:
+        FingerprintIndex.write_main(path, new)
+    else:
+        base = len(old.main.ids)
+        ids = list(new)
+        h2 = np.concatenate([new[i][0] for i in ids])
+        t2 = np.concatenate([new[i][1] for i in ids])
+        s2 = np.concatenate([np.full(new[i][0].size, base + k, np.int32) for k, i in enumerate(ids)])
+        o = np.argsort(h2, kind="stable")
+        h2, t2, s2 = h2[o], t2[o], s2[o]
+        h1, s1, t1 = old.main.h, old.main.song, old.main.t
+        n, m = h1.size, h2.size
+        # Final position of each new entry: after the old entries with a
+        # hash <= its own, plus the new entries before it.
+        at = np.searchsorted(h1, h2, side="right") + np.arange(m)
+        outs = {}
+        for name, dtype in (("h", np.uint32), ("song", np.int32), ("t", np.int16)):
+            outs[name] = np.lib.format.open_memmap(path / f"{name}.tmp.npy", mode="w+", dtype=dtype, shape=(n + m,))
+        for a in range(0, n + m, chunk):
+            b = min(a + chunk, n + m)
+            lo, hi = np.searchsorted(at, [a, b])  # new entries in [a, b)
+            is_new = np.zeros(b - a, bool)
+            is_new[at[lo:hi] - a] = True
+            a1 = a - lo  # old entries before a
+            b1 = a1 + (b - a) - (hi - lo)
+            for name, old_arr, new_arr in (("h", h1, h2), ("song", s1, s2), ("t", t1, t2)):
+                out = outs[name]
+                seg = np.empty(b - a, out.dtype)
+                seg[is_new] = new_arr[lo:hi]
+                seg[~is_new] = old_arr[a1:b1]
+                out[a:b] = seg
+        for name, out in outs.items():
+            out.flush()
+            del out
+        np.save(path / "ids.tmp.npy", np.r_[old.main.ids, np.array(ids, np.int64)])
+        for name in ("h", "song", "t", "ids"):
+            os.replace(path / f"{name}.tmp.npy", path / f"{name}.npy")
+    for f in files.values():
+        f.unlink(missing_ok=True)
+    return len(new)
+
+
+def reload_index() -> FingerprintIndex:
+    """Swap in a fresh index after the main table was rewritten on disk.
+    Requests already matching keep the old memory maps, which stay valid."""
+    import time
+
+    global _index
+    fresh = FingerprintIndex()
+    with _index_lock:
+        _index = fresh
+        _index_stamp.update(checked=time.monotonic(), mtime=_main_mtime(), **{"for": fresh})
+    return fresh
+
+
 _index: FingerprintIndex | None = None
 _index_lock = threading.Lock()
 
 
+_index_stamp = {"checked": 0.0, "mtime": None, "for": None}
+
+
+def _main_mtime() -> float | None:
+    try:
+        return (DB_PATH / "ids.npy").stat().st_mtime
+    except OSError:
+        return None
+
+
 def index() -> FingerprintIndex:
+    """The shared index. If the main table was repacked on disk (by
+    scripts/update_charts.py or the daily chart refresh), the new one is
+    picked up within a minute."""
+    import time
+
     global _index
     with _index_lock:
         if _index is None:
             _index = FingerprintIndex()
-    return _index
+        if _index_stamp["for"] is not _index:  # a new index (or one set by tests)
+            _index_stamp.update(checked=time.monotonic(), mtime=_main_mtime(), **{"for": _index})
+            return _index
+        if time.monotonic() - _index_stamp["checked"] < 60:
+            return _index
+        _index_stamp["checked"] = time.monotonic()
+        mtime = _main_mtime()
+        if mtime == _index_stamp["mtime"]:
+            return _index
+        _index_stamp["mtime"] = mtime
+    return reload_index()
 
 
 def fingerprint_preview(deezer_id: int) -> bool:
@@ -572,7 +679,7 @@ def _heard_candidates(heard: str, emb, idx, row_of: dict) -> list[int]:
 
 
 HEARD_SEARCH = 8  # lyric search results to weigh by sound
-HEARD_SOUND_WEIGHT = 2.0  # see scripts/evaluate_words.py
+HEARD_SOUND_WEIGHT = 4.0  # see scripts/evaluate_words.py
 
 
 def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: bool = True) -> dict:

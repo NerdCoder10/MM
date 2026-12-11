@@ -104,6 +104,10 @@ async def lifespan(_app: FastAPI):
         threading.Thread(target=lambda: (deep.warm(), vibe.warm(engine())), daemon=True).start()
     threading.Thread(target=_warm_analyzer, daemon=True).start()
     threading.Thread(target=_warm_identify, daemon=True).start()
+    if os.environ.get("SOUNDMATCH_CHARTS", "1") != "0":
+        from . import charts
+
+        threading.Thread(target=charts.refresh_loop, daemon=True).start()
     yield
 
 

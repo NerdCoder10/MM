@@ -287,7 +287,7 @@ async function showYouTube(li, query, btn) {
       const others = vids.slice(1).map((o) => `<button class="link" data-v="${esc(o.id)}">${esc(o.title || "Other video")}</button>`).join(" · ");
       box.innerHTML = `
         <div class="yt"><iframe src="https://www.youtube-nocookie.com/embed/${esc(v.id)}?autoplay=0&rel=0" title="${esc(v.title)}"
-          allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe></div>
+          allow="accelerometer; autoplay; clipboard-write; compute-pressure; encrypted-media; gyroscope; picture-in-picture" allowfullscreen loading="lazy"></iframe></div>
         <p class="hint"><a class="yt-open" href="https://www.youtube.com/watch?v=${esc(v.id)}" target="_blank" rel="noopener">Open on YouTube ↗</a>
           <span class="muted">(if the video says it's unavailable here, the label only allows playing it on YouTube)</span>
           ${others ? `<br>Other videos: ${others}` : ""}</p>`;

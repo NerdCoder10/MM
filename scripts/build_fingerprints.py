@@ -26,29 +26,8 @@ from soundmatch.index import DeepIndex  # noqa: E402
 
 
 def pack():
-    entries = {}
-    idx = identify.FingerprintIndex()
-    main = idx.main
-    # Keep what is already packed, add the cache.
-    if main.h.size:
-        for k, did in enumerate(main.ids.tolist()):
-            entries[did] = None  # placeholder: read below in one pass
-        song = np.asarray(main.song)
-        order = np.argsort(song, kind="stable")
-        bounds = np.searchsorted(song[order], np.arange(len(main.ids) + 1))
-        h, t = np.asarray(main.h), np.asarray(main.t)
-        for k, did in enumerate(main.ids.tolist()):
-            sel = order[bounds[k]:bounds[k + 1]]
-            entries[did] = (h[sel], t[sel])
-    for f in identify.CACHE_DIR.glob("*.npz"):
-        did = int(f.stem)
-        if did not in entries:
-            d = np.load(f)
-            entries[did] = (d["h"], d["t"])
-    identify.FingerprintIndex.write_main(identify.DB_PATH, entries)
-    for f in identify.CACHE_DIR.glob("*.npz"):
-        f.unlink()
-    print(f"packed {len(entries)} songs into {identify.DB_PATH}")
+    added = identify.pack_cache()
+    print(f"packed {added} new songs; the index now holds {len(identify.FingerprintIndex(cache_dir=identify.DB_PATH / '__none__'))}")
 
 
 def main():

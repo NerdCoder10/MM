@@ -20,7 +20,7 @@ import threading
 import numpy as np
 
 MODEL = os.environ.get("SOUNDMATCH_ASR_MODEL", "openai/whisper-base")
-ENABLED = os.environ.get("SOUNDMATCH_ASR", "0") == "1"  # off until measured; see scripts/evaluate_words.py
+ENABLED = os.environ.get("SOUNDMATCH_ASR", "1") != "0"
 SR = 16000
 MIN_WORDS = 4  # distinct words needed before a transcript is searched
 

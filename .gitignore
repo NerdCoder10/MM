@@ -12,3 +12,4 @@ data/analysis_cache/
 data/fingerprints/
 data/fp_cache/
 data/noise_training/
+data/charts.json
