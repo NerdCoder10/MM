@@ -57,3 +57,6 @@ button.link { background: none; border: 0; color: var(--accent-2); cursor: point
 .id-foot a { color: var(--accent-2); }
 .others-title { margin: 18px 0 0; font-size: 15px; color: var(--muted); font-weight: 600; }
 .yt-open { color: var(--accent-2); font-weight: 600; }
+
+.history-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.history-head h2 { margin: 0; }

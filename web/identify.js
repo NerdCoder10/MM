@@ -220,6 +220,7 @@ function renderMatches(data) {
     list.appendChild(li);
   });
   wrap.hidden = false;
+  if (data.found && c[0]) remember(c[0]);
   // Open the best match's video right away when we're sure.
   if (data.found && c[0]) list.firstElementChild.querySelector("[data-act=youtube]").click();
 }
@@ -295,3 +296,44 @@ $("#find-form").addEventListener("submit", async (e) => {
     list.innerHTML = `<li class="muted">${esc(err.message)}</li>`;
   }
 });
+
+/* --------------------------------------------------------- recent finds */
+const HISTORY_KEY = "soundmatch-identified";
+const HISTORY_MAX = 30;
+
+function loadHistory() {
+  try { return JSON.parse(localStorage.getItem(HISTORY_KEY)) || []; } catch { return []; }
+}
+
+function remember(c) {
+  const keep = ["title", "artists", "cover", "deezer_id", "track_id", "in_catalog"];
+  const item = Object.fromEntries(keep.map((k) => [k, c[k]]));
+  item.at = Date.now();
+  const list = [item, ...loadHistory().filter((h) => h.deezer_id !== c.deezer_id)].slice(0, HISTORY_MAX);
+  try { localStorage.setItem(HISTORY_KEY, JSON.stringify(list)); } catch { /* storage full or blocked */ }
+  renderHistory();
+}
+
+function ago(ms) {
+  const m = Math.round((Date.now() - ms) / 60000);
+  if (m < 1) return "just now";
+  if (m < 60) return `${m} min ago`;
+  const h = Math.round(m / 60);
+  if (h < 24) return `${h} h ago`;
+  const d = Math.round(h / 24);
+  return d === 1 ? "yesterday" : `${d} days ago`;
+}
+
+function renderHistory() {
+  const items = loadHistory();
+  $("#history-wrap").hidden = !items.length;
+  const list = $("#history");
+  list.innerHTML = "";
+  items.forEach((h) => list.appendChild(card(h, `<div class="muted small">Identified ${esc(ago(h.at))}</div>`)));
+}
+
+$("#history-clear").addEventListener("click", () => {
+  localStorage.removeItem(HISTORY_KEY);
+  renderHistory();
+});
+renderHistory();
