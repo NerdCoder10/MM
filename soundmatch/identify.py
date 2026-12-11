@@ -496,6 +496,21 @@ def _hint_candidates(eng, hint: str) -> list[dict]:
     return out
 
 
+_row_cache: dict = {}
+
+
+def _row_of(idx) -> dict:
+    """Deezer id -> catalog row (built once per deep index)."""
+    if idx is None:
+        return {}
+    key = (id(idx), int((idx.deezer_id > 0).sum()))
+    if key not in _row_cache:
+        ok = np.flatnonzero(idx.deezer_id > 0)
+        _row_cache.clear()
+        _row_cache[key] = dict(zip(idx.deezer_id[ok].astype(np.int64).tolist(), ok.tolist()))
+    return _row_cache[key]
+
+
 def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: bool = True) -> dict:
     """The whole pipeline for one recording. Returns the noise report and up
     to 8 candidate songs, best first, each with how it was found."""
@@ -508,13 +523,12 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
     neural = use_neural and deep.available()
     y48 = decode(source, deep.SR, MAX_SECONDS) if neural else None
     seconds = len(y_fp) / FP_SR
-    noise = noise_report(y48, y_fp)
-    hum = noise.get("hum_hz")
+    hum = _hum(y_fp, FP_SR)
+    # Naming the background takes the neural model most of a second: do it
+    # while the fingerprints are matched.
+    noise_job = ThreadPoolExecutor(1).submit(noise_report, y48, y_fp)
     idx = eng.deep_index
-    row_of = {}
-    if idx is not None:
-        ok = np.flatnonzero(idx.deezer_id > 0)
-        row_of = dict(zip(idx.deezer_id[ok].astype(np.int64).tolist(), ok.tolist()))
+    row_of = _row_of(idx)
 
     # 1. Fingerprints against everything already indexed.
     matches = match_audio(y_fp, hum)
@@ -582,5 +596,6 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
                         "kind": "sound", "why": "Sounds very much like your recording (neural listening); "
                                                 "may be another part of this song or a similar one"})
             seen.add(did)
+    noise = noise_job.result()
     return {"seconds": round(seconds, 1), "noise": noise, "found": sure,
             "candidates": out, "indexed_songs": len(index()), "took_s": round(time.time() - t0, 1)}
