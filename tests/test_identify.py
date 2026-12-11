@@ -165,3 +165,12 @@ def test_index_reloads_after_repack(tmp_path, monkeypatch):
     identify._index_stamp["checked"] -= 120  # a minute has passed
     second = identify.index()
     assert second is not first and second.has(2) and not second._extra
+
+
+def test_silent_recording_is_reported(tmp_path):
+    import soundfile as sf
+
+    p = tmp_path / "silence.wav"
+    sf.write(p, np.zeros(SR * 6, np.float32), SR)
+    with pytest.raises(ValueError, match="silent"):
+        identify.identify_recording(str(p), eng=None, use_neural=False)

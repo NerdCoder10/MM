@@ -578,6 +578,7 @@ def quick_match(y_fp: np.ndarray) -> dict:
 # ---------------------------------------------------------------- pipeline
 SHORTLIST = 40  # sound-alike songs whose previews are checked on the spot
 MAX_SECONDS = 25
+SILENT_RMS = 10 ** (-60 / 20)  # -60 dBFS: a muted or blocked microphone
 
 
 def _song(eng, deezer_id: int, row_of: dict) -> dict | None:
@@ -694,6 +695,9 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
     neural = use_neural and deep.available()
     y48 = decode(source, deep.SR, MAX_SECONDS) if neural else None
     seconds = len(y_fp) / FP_SR
+    if np.sqrt(np.mean(y_fp.astype(np.float64) ** 2)) < SILENT_RMS:
+        raise ValueError("The recording is silent: nothing reached the microphone. Check that the right "
+                         "microphone is selected and not muted, then try again closer to the music.")
     hum = _hum(y_fp, FP_SR)
     # Naming the background takes the neural model most of a second: do it
     # while the fingerprints are matched.
