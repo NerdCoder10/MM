@@ -571,6 +571,18 @@ def _warm_identify() -> None:
     try:
         identify.index()
         identify._classifier()
+        # Run the whole pipeline once on a made-up clip: the first real
+        # recording otherwise waits ~6 s for the models' first run.
+        rng = np.random.default_rng(0)
+        t = np.arange(deep.SR * 5) / deep.SR
+        y48 = (0.3 * np.sin(2 * np.pi * 330 * t) + 0.05 * rng.standard_normal(t.size)).astype(np.float32)
+        import scipy.signal
+
+        y_fp = scipy.signal.resample_poly(y48, identify.FP_SR, deep.SR).astype(np.float32)
+        identify.match_audio(y_fp, None)
+        if DEEP_ENABLED and deep.available():
+            identify.noise_report(y48, y_fp)
+            deep.embed_audio(y48)
     except Exception:
         pass
 
