@@ -105,3 +105,17 @@ def test_lyric_video_titles_are_split_into_artist_and_title():
     assert split_title("Adele - Hello (Lyrics) \"hello from the other side\"")[1].startswith("Hello")
     assert split_title("Atif Aslam - Dil Diyan Gallan (Lyrics) | Tiger Zinda Hai") == ("Atif Aslam", "Dil Diyan Gallan")
     assert split_title("Relaxing piano music for studying") is None
+
+
+def test_shared_deezer_id_shows_the_plain_version():
+    import pandas as pd
+
+    class Idx:
+        deezer_id = np.array([7, 7, 7, 9, 0])
+
+    df = pd.DataFrame({"track_name": ["Song - Club Mix", "Song", "Song (with Guest)", "Other", "None"],
+                       "popularity": [55, 70, 80, 10, 0]})
+    identify._row_cache.clear()
+    rows = identify._row_of(Idx(), df)
+    identify._row_cache.clear()
+    assert rows == {7: 1, 9: 3}

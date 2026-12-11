@@ -519,13 +519,21 @@ def _hint_candidates(eng, hint: str) -> list[dict]:
 _row_cache: dict = {}
 
 
-def _row_of(idx) -> dict:
-    """Deezer id -> catalog row (built once per deep index)."""
+def _row_of(idx, df=None) -> dict:
+    """Deezer id -> catalog row (built once per deep index).
+
+    About 1,000 Deezer ids belong to several catalog versions of one song
+    (remasters, remixes, live, "with ..." editions). Show the plain one: the
+    shortest title, then the most popular."""
     if idx is None:
         return {}
     key = (id(idx), int((idx.deezer_id > 0).sum()))
     if key not in _row_cache:
         ok = np.flatnonzero(idx.deezer_id > 0)
+        if df is not None and len(df) == len(idx.deezer_id):
+            names = df["track_name"].astype(str).str.len().to_numpy()[ok]
+            pop = df["popularity"].to_numpy()[ok] if "popularity" in df else np.zeros(len(ok))
+            ok = ok[np.lexsort((pop, -names))]  # best last, so it wins in the dict
         _row_cache.clear()
         _row_cache[key] = dict(zip(idx.deezer_id[ok].astype(np.int64).tolist(), ok.tolist()))
     return _row_cache[key]
@@ -548,7 +556,7 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
     # while the fingerprints are matched.
     noise_job = ThreadPoolExecutor(1).submit(noise_report, y48, y_fp)
     idx = eng.deep_index
-    row_of = _row_of(idx)
+    row_of = _row_of(idx, getattr(eng, "df", None))
 
     # 1. Fingerprints against everything already indexed.
     matches = match_audio(y_fp, hum)

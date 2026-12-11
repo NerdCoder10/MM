@@ -23,15 +23,20 @@ function setStatus(text, isError = false) {
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
 /* --------------------------------------------------------- recording */
-let recorder = null, stopTimer = null, audioCtx = null, rafId = null;
+let recorder = null, stopTimer = null, audioCtx = null, rafId = null, micStream = null;
+
+function releaseMic() {
+  micStream?.getTracks().forEach((t) => t.stop());
+  micStream = null;
+}
 
 async function startListening() {
   if (!navigator.mediaDevices?.getUserMedia) {
     setStatus("This browser can't record audio. Upload a recording instead.", true);
     return;
   }
-  let stream;
-  try {
+  let stream = micStream?.active ? micStream : null;
+  if (!stream) try {
     // Turn off the browser's own voice processing: it is built for calls and
     // would treat music as noise.
     stream = await navigator.mediaDevices.getUserMedia({
@@ -39,20 +44,23 @@ async function startListening() {
     });
   } catch {
     setStatus("Microphone access was refused. Allow it in the browser, or upload a recording.", true);
+    if (autoOn) stopAuto();
     return;
   }
+  micStream = stream;
   const chunks = [];
   const type = ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/mp4"].find((t) => MediaRecorder.isTypeSupported?.(t));
   recorder = new MediaRecorder(stream, type ? { mimeType: type } : undefined);
   recorder.ondataavailable = (e) => e.data.size && chunks.push(e.data);
   recorder.onstop = () => {
-    stream.getTracks().forEach((t) => t.stop());
+    if (!autoOn) releaseMic(); // auto mode keeps the microphone open between checks
     cancelAnimationFrame(rafId);
     audioCtx?.close();
     $("#level").style.width = "0";
     setListening(false);
     const blob = new Blob(chunks, { type: recorder.mimeType || "audio/webm" });
-    identify(blob, "recording." + (blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm"));
+    const name = "recording." + (blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm");
+    identify(blob, name).then(autoNext);
   };
   recorder.start(500);
   setListening(true);
@@ -115,7 +123,17 @@ function showLevel(stream) {
   } catch { /* level meter is optional */ }
 }
 
-$("#listen").addEventListener("click", () => (recorder?.state === "recording" ? stopListening() : startListening()));
+$("#listen").addEventListener("click", () => {
+  if (autoWaiting()) return stopAuto();
+  if (recorder?.state === "recording") {
+    if (autoOn) stopAuto();
+    stopListening();
+  } else {
+    autoOn = $("#auto").checked;
+    autoLast = null;
+    startListening();
+  }
+});
 
 $("#upload-form").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -136,8 +154,10 @@ async function identify(blob, name) {
     setStatus(null);
     renderNoise(data.noise, data.seconds);
     renderMatches(data);
+    return data;
   } catch (err) {
     setStatus(err.message, true);
+    return null;
   }
 }
 
@@ -222,7 +242,7 @@ function renderMatches(data) {
   wrap.hidden = false;
   if (data.found && c[0]) remember(c[0]);
   // Open the best match's video right away when we're sure.
-  if (data.found && c[0]) list.firstElementChild.querySelector("[data-act=youtube]").click();
+  if (data.found && c[0] && !autoOn) list.firstElementChild.querySelector("[data-act=youtube]").click();
 }
 
 /* --------------------------------------------------------- previews */
@@ -337,3 +357,62 @@ $("#history-clear").addEventListener("click", () => {
   renderHistory();
 });
 renderHistory();
+
+/* --------------------------------------------------------- auto mode */
+// Like Shazam's Auto: keep listening and log every song that plays. After a
+// sure match, wait a while (songs last minutes) before listening again.
+const AUTO_PAUSE_FOUND = 30, AUTO_PAUSE_MISSED = 2; // seconds
+let autoOn = false, autoLast = null, autoTimer = null, autoCount = 0;
+
+const autoWaiting = () => autoTimer !== null;
+
+function autoNext(data) {
+  if (!autoOn) return;
+  const top = data?.found ? data.candidates[0] : null;
+  if (top && top.deezer_id !== autoLast) {
+    autoLast = top.deezer_id;
+    autoCount += 1;
+    autoLog(`Heard ${top.title} by ${top.artists}. ${autoCount} song${autoCount > 1 ? "s" : ""} so far, saved under Your recent finds.`);
+  } else if (!top) {
+    autoLog(autoCount ? `${autoCount} song${autoCount > 1 ? "s" : ""} found so far. Still listening…` : "Nothing certain yet. Still listening…");
+  }
+  let wait = top ? AUTO_PAUSE_FOUND : AUTO_PAUSE_MISSED;
+  $("#listen").classList.add("waiting");
+  const tick = () => {
+    if (!autoOn) return;
+    if (wait <= 0) {
+      autoTimer = null;
+      $("#listen").classList.remove("waiting");
+      startListening();
+      return;
+    }
+    $(".listen-label").textContent = `Auto · next in ${wait}s`;
+    wait -= 1;
+    autoTimer = setTimeout(tick, 1000);
+  };
+  tick();
+}
+
+function autoLog(text) {
+  const el = $("#auto-log");
+  el.textContent = text;
+  el.hidden = false;
+}
+
+function stopAuto() {
+  autoOn = false;
+  clearTimeout(autoTimer);
+  autoTimer = null;
+  $("#listen").classList.remove("waiting");
+  $(".listen-label").textContent = "Tap to listen";
+  if (recorder?.state !== "recording") releaseMic();
+  if (autoCount) autoLog(`Stopped. ${autoCount} song${autoCount > 1 ? "s" : ""} found, saved under Your recent finds.`);
+  autoCount = 0;
+}
+
+$("#auto").addEventListener("change", (e) => {
+  if (!e.target.checked && autoOn) {
+    stopAuto();
+    if (recorder?.state === "recording") stopListening();
+  }
+});

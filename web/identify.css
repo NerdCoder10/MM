@@ -60,3 +60,8 @@ button.link { background: none; border: 0; color: var(--accent-2); cursor: point
 
 .history-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .history-head h2 { margin: 0; }
+
+.auto-toggle { display: flex; align-items: center; gap: .5rem; margin-top: 14px; cursor: pointer; font-size: .95rem; }
+.auto-toggle input { width: 1.1rem; height: 1.1rem; accent-color: var(--accent-2); }
+.listen.waiting { background: radial-gradient(circle at 35% 30%, #9a8cff, #5b4bd6 60%, #3b2f9a); }
+#auto-log { margin-top: 6px; }

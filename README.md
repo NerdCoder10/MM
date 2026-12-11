@@ -66,6 +66,8 @@ The **🎙 Identify a song that's playing** link opens a Shazam-style page in it
 3. **Finds songs outside the index** in two ways. The neural model shortlists the 40 songs that sound most alike, and their previews are fingerprinted on the spot and kept for next time. Any **words you heard** are used too: a title, an artist, or a line of the lyrics.
 4. **Shows every likely song**, each with a confidence, the reason it was picked, a 30 s preview, the **YouTube video** (embedded via youtube-nocookie, loaded only when you ask) and a link to find similar songs.
 
+**Keep listening (auto mode).** Tick *Keep listening: identify every song that plays* and it logs every song in a playlist, a shop or a party, like Shazam's Auto. After each certain match it waits 30 s before listening again (songs last minutes), and 2 s after a miss. The microphone stays open between checks, so the browser asks only once. In a browser test with three songs played back to back under crowd chatter, it named all three, at 5 s, 41 s and 76 s.
+
 Songs it was sure about are kept under **Your recent finds**, in the browser only (nothing is stored on the server), with the same preview, YouTube and similar-songs buttons.
 
 **Search by lyrics.** The page's search box combines the catalog, Deezer (with typos forgiven) and lyric search. Neither the catalog nor Deezer index lyrics, but YouTube's lyric videos do, so the top video titles vote for an artist and title, which is then resolved on Deezer. A single remembered line found the right song in English, Spanish and Hindi/Punjabi tests ("we were both young when i first saw you" → Taylor Swift, Love Story).
