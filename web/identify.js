@@ -183,6 +183,7 @@ function renderNoise(n, seconds) {
 function confidenceLabel(c) {
   if (c.kind === "fingerprint") return c.confidence >= 0.8 ? "Match" : c.confidence >= 0.5 ? "Likely match" : "Possible match";
   if (c.kind === "words") return "Fits your words";
+  if (c.kind === "heard") return "Fits the words sung";
   return "Sounds like";
 }
 
@@ -223,6 +224,12 @@ function renderMatches(data) {
     : c.length
       ? "No exact fingerprint match. These are the closest candidates: play the previews to check. Typing words you heard above and listening again helps."
       : "Nothing matched. Try listening for longer, closer to the speaker, or type words you heard.";
+  if (!data.found && data.heard) {
+    const p = document.createElement("p");
+    p.className = "heard muted";
+    p.textContent = `Words heard: \u201c${data.heard}\u201d. Songs with these lyrics are listed below.`;
+    $("#matches-sub").appendChild(p);
+  }
   c.forEach((m, i) => {
     const pct = Math.round(m.confidence * 100);
     const extra = `

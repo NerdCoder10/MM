@@ -34,7 +34,8 @@ button.link { background: none; border: 0; color: var(--accent-2); cursor: point
 .level-some-noise { color: #ffd166; border-color: #ffd16666; }
 .level-noisy, .level-very-noisy { color: var(--warn); border-color: #ff7a7a66; }
 .kind-fingerprint { color: var(--accent-2); border-color: #22d3a666; }
-.kind-words { color: #ffd166; border-color: #ffd16666; }
+.kind-words, .kind-heard { color: #ffd166; border-color: #ffd16666; }
+.heard { margin: .4rem 0 0; }
 .kind-sound { color: var(--muted); }
 .idm-list { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 12px; }
 .idm { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 14px; }

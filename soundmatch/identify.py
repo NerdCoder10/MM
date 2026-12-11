@@ -35,7 +35,7 @@ import numpy as np
 import scipy.ndimage
 import scipy.signal
 
-from . import DATA_DIR
+from . import DATA_DIR, lyrics_heard
 
 FP_SR = 11025
 N_FFT = 1024
@@ -539,6 +539,42 @@ def _row_of(idx, df=None) -> dict:
     return _row_cache[key]
 
 
+def _words_heard(source) -> str:
+    """Words sung in the recording ('' if none usable)."""
+    try:
+        return lyrics_heard.transcribe(decode(source, lyrics_heard.SR, MAX_SECONDS))
+    except Exception:
+        return ""
+
+
+def _short(text: str, n: int = 12) -> str:
+    words = text.split()
+    return " ".join(words[:n]) + ("…" if len(words) > n else "")
+
+
+def _heard_candidates(heard: str, emb, idx, row_of: dict) -> list[int]:
+    """Songs whose lyrics fit the words heard, the ones that also sound like
+    the recording first."""
+    from . import lyrics_search
+
+    hits = lyrics_search.search(heard, HEARD_SEARCH)
+    if emb is None or idx is None:
+        return [int(h["deezer_id"]) for h in hits]
+    sims = []
+    for h in hits:
+        r = row_of.get(int(h["deezer_id"]))
+        sims.append(float(idx.vec[r] @ emb) if r is not None and idx.has[r] else None)
+    known = [x for x in sims if x is not None]
+    fill = min(known) if known else 0.0
+    order = sorted(range(len(hits)), key=lambda i: -(HEARD_SOUND_WEIGHT * (sims[i] if sims[i] is not None else fill)
+                                                     + 1 / (1 + 0.3 * i)))
+    return [int(hits[i]["deezer_id"]) for i in order]
+
+
+HEARD_SEARCH = 8  # lyric search results to weigh by sound
+HEARD_SOUND_WEIGHT = 2.0  # see scripts/evaluate_words.py
+
+
 def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: bool = True) -> dict:
     """The whole pipeline for one recording. Returns the noise report and up
     to 8 candidate songs, best first, each with how it was found."""
@@ -561,7 +597,13 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
     # 1. Fingerprints against everything already indexed.
     matches = match_audio(y_fp, hum)
     found = matches and matches[0]["score"] >= MATCH_MIN
+    # Not found: the recording may be from outside the song's preview. Listen
+    # for the words sung (in parallel with the neural shortlist below).
+    words_job = None
+    if not found and use_neural and lyrics_heard.available():
+        words_job = ThreadPoolExecutor(1).submit(_words_heard, source)
     sound_alike: dict[int, float] = {}
+    emb = None
     # 2. Not found: shortlist by sound with the neural model, fingerprint
     #    those previews now and match again.
     if neural and idx is not None and idx.has.sum() >= 1000:
@@ -581,6 +623,8 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
         fingerprint_many(hinted)
     if not found:
         matches = match_audio(y_fp, hum)
+    heard = words_job.result() if words_job else ""
+    heard_ids = _heard_candidates(heard, emb, idx, row_of) if heard else []
 
     # Candidates: fingerprint matches, then sound-alike and word matches.
     scores = [m["score"] for m in matches]
@@ -608,6 +652,16 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
             out.append({**song, "confidence": 0.3 if did in sound_alike else 0.15, "kind": "words",
                         "why": "Matches the words you entered" + (" and sounds alike" if did in sound_alike else "")})
             seen.add(did)
+    for k, did in enumerate(heard_ids):
+        if did in seen or len(out) >= 8:
+            continue
+        song = _song(eng, did, row_of)
+        if song:
+            alike = did in sound_alike
+            out.append({**song, "confidence": (0.35 if alike else 0.25) if k == 0 else (0.15 if alike else 0.1),
+                        "kind": "heard", "why": f"Words heard in the recording: \u201c{_short(heard)}\u201d"
+                                                + (" (and it sounds alike)" if alike else "")})
+            seen.add(did)
     # With a sure match, a few alternatives are enough.
     sure = bool(out and out[0]["kind"] == "fingerprint" and out[0]["confidence"] >= 0.5)
     cap = min(8, len(out) + 3) if sure else 8
@@ -625,5 +679,5 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
                                                 "may be another part of this song or a similar one"})
             seen.add(did)
     noise = noise_job.result()
-    return {"seconds": round(seconds, 1), "noise": noise, "found": sure,
+    return {"seconds": round(seconds, 1), "noise": noise, "found": sure, "heard": heard,
             "candidates": out, "indexed_songs": len(index()), "took_s": round(time.time() - t0, 1)}

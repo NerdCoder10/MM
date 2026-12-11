@@ -119,3 +119,13 @@ def test_shared_deezer_id_shows_the_plain_version():
     rows = identify._row_of(Idx(), df)
     identify._row_cache.clear()
     assert rows == {7: 1, 9: 3}
+
+
+def test_heard_words_drop_stock_phrases_and_loops():
+    from soundmatch.lyrics_heard import clean
+
+    assert clean("Thank you for watching.") == ""
+    assert clean("I don't know, I don't know, I don't know, I don't know") == ""  # too few distinct words
+    assert clean("jealousy, turning saints into the sea, jealousy, jealousy, jealousy") == \
+        "jealousy turning saints into the sea jealousy"
+    assert clean("Picture, picture, smile for the picture") == "picture smile for the picture"
