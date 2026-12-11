@@ -1,6 +1,7 @@
 "use strict";
 const $ = (s) => document.querySelector(s);
 const MAX_SECONDS = 15;
+const QUICK_CHECKS = [4, 7, 10]; // seconds at which to try an early match
 
 async function api(path, opts) {
   const res = await fetch(path, opts);
@@ -57,11 +58,33 @@ async function startListening() {
   setListening(true);
   showLevel(stream);
   const started = Date.now();
+  const checks = [...QUICK_CHECKS];
+  let checking = false;
   stopTimer = setInterval(() => {
-    const left = MAX_SECONDS - Math.floor((Date.now() - started) / 1000);
+    const elapsed = (Date.now() - started) / 1000;
+    const left = MAX_SECONDS - Math.floor(elapsed);
     $(".listen-label").textContent = `Listening… ${left}s`;
-    if (left <= 0) stopListening();
+    if (left <= 0) return stopListening();
+    // Shazam-style: try what has been heard so far, stop once it's certain.
+    if (!checking && checks.length && elapsed >= checks[0]) {
+      checks.shift();
+      checking = true;
+      quickCheck(new Blob(chunks, { type: recorder.mimeType || "audio/webm" }))
+        .then((sure) => { if (sure && recorder?.state === "recording") stopListening(); })
+        .finally(() => { checking = false; });
+    }
   }, 250);
+}
+
+async function quickCheck(blob) {
+  const fd = new FormData();
+  fd.append("file", blob, "partial.webm");
+  try {
+    const res = await fetch("/api/identify/quick", { method: "POST", body: fd });
+    return res.ok && (await res.json()).sure;
+  } catch {
+    return false; // keep listening
+  }
 }
 
 function stopListening() {

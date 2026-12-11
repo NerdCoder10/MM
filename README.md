@@ -93,6 +93,18 @@ Without the fingerprint index, Identify still works through the neural shortlist
 
 A song counts as found only when its fingerprint score is clearly above chance: no song that wasn't playing scored that high in tests. With 10 s recordings the numbers are 1–5 points lower. Broadband noise louder than the music (heavy rain, wind on the mic) is the hardest case: it buries the spectral peaks themselves, and a stronger noise gate didn't help. Getting closer to the speaker helps most.
 
+**Answers early, like Shazam.** While it listens, the page sends what it has heard so far after 4, 7 and 10 seconds to a quick fingerprint-only check (`POST /api/identify/quick`, well under a second). As soon as one check is certain (confidence 85% or more), it stops listening and runs the full analysis on what it heard. `python scripts/evaluate_identify.py --early`, 79 indexed songs:
+
+| Background | stopped by 4 s | by 7 s | by 10 s | stopped on the wrong song |
+|---|---|---|---|---|
+| none | 97% | 100% | 100% | 0 |
+| talking, music 6 dB louder | 82% | 95% | 96% | 0 |
+| crowd chatter, equally loud | 68% | 84% | 87% | 0 |
+| traffic, equally loud | 70% | 81% | 86% | 0 |
+| rain & wind, noise 6 dB louder | 38% | 48% | 56% | 0 |
+
+Songs not in the index never stopped a recording early (120 tried; the one exception was a white-noise sleep track matching another white-noise track by the same artist). With crowd chatter as loud as the music, a browser test with a recorded microphone now shows the answer about 5 seconds after tapping, instead of 17.
+
 **What it can't do:** a song is matched against its 30 s preview, so a recording from another part of the song is only found by its sound (listed as "Sounds like", with previews to check) or by your words. Live versions, covers and humming don't fingerprint-match the studio recording.
 
 ## Accuracy

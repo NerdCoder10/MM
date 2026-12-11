@@ -54,6 +54,16 @@ def test_unknown_song_scores_low(fresh_index):
     assert not res or res[0]["score"] < identify.MATCH_MIN
 
 
+def test_quick_check_stops_only_when_sure(fresh_index):
+    for k in range(8):
+        h, t = identify.hashes(song(k))
+        fresh_index.add(3000 + k, h, t, persist=False)
+    hit = identify.quick_match(song(5)[SR * 10: SR * 14])  # 4 s, like the page's first check
+    assert hit["sure"] and hit["deezer_id"] == 3005
+    miss = identify.quick_match(song(99)[: SR * 4])  # a song that isn't indexed
+    assert not miss["sure"]
+
+
 def test_index_persists_and_packs(tmp_path):
     a = identify.FingerprintIndex(tmp_path / "fp", tmp_path / "cache")
     h, t = identify.hashes(song(3))

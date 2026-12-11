@@ -7,6 +7,7 @@ for talking and crowd chatter), optionally squeezes it through a phone-like
 band (300-3400 Hz), and runs the same matching as the website.
 
     python scripts/evaluate_identify.py --songs 100 --seconds 10
+    python scripts/evaluate_identify.py --early   # when the page can stop listening
 """
 import argparse
 import io
@@ -42,6 +43,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--songs", type=int, default=100)
     ap.add_argument("--seconds", type=float, default=10.0)
+    ap.add_argument("--early", action="store_true",
+                    help="check after 4, 7 and 10 s like the page does; also songs not indexed")
     args = ap.parse_args()
     rng = np.random.default_rng(7)
 
@@ -101,11 +104,67 @@ def main():
             right += bool(res) and res[0]["deezer_id"] == d and res[0]["score"] >= identify.MATCH_MIN
         return right / len(clips)
 
+    if args.early:
+        return early(clips, noises, rng, args)
+
     print(f"{'background':<22}{'music 6 dB louder':>18}{'equally loud':>14}{'noise 6 dB louder':>19}")
     print(f"{'none':<22}{run(None, 0):>18.2f}")
     for kind in noises:
         print(f"{kind:<22}" + "".join(f"{run(kind, s):>{w}.2f}" for s, w in ((6, 18), (0, 14), (-6, 19))))
     print(f"{'talking, phone mic':<22}" + "".join(f"{run('talking', s, True):>{w}.2f}" for s, w in ((6, 18), (0, 14), (-6, 19))))
+
+
+def mix(q, pool, snr, rng):
+    n = np.resize(pool[rng.integers(len(pool))], len(q)).astype(np.float64)
+    return q + n * np.sqrt(np.mean(q ** 2) / (np.mean(n ** 2) * 10 ** (snr / 10) + 1e-12))
+
+
+def early(clips, noises, rng, args):
+    """The page checks what it has heard after 4, 7 and 10 s and stops once
+    a check is sure. How soon, and is a sure check ever the wrong song?"""
+    times = (4, 7, 10)
+    # Songs that are not in the index must never stop the recording.
+    idx = identify.index()
+    from soundmatch import DATA_DIR
+    cat = np.load(DATA_DIR / "deep_index.npz")["deezer_id"].astype(np.int64)
+    outside = [int(d) for d in rng.permutation(cat[cat > 0]) if not idx.has(int(d))][: len(clips) // 2]
+    out_clips = []
+    for d in outside:
+        url = deezer.preview_for(d)
+        if not url:
+            continue
+        p = deezer.download_preview(url)
+        try:
+            y = identify.decode(p, SR)[: int(10 * SR)]
+            if len(y) >= 10 * SR:
+                out_clips.append(y.astype(np.float64))
+        except ValueError:
+            pass
+        finally:
+            os.unlink(p)
+
+    def first_sure(y, want):
+        for t in times:
+            r = identify.quick_match(y[: int(t * SR)].astype(np.float32))
+            if r["sure"]:
+                return t, r.get("deezer_id") == want
+        return None, None
+
+    print(f"{'background':<26}" + "".join(f"{'by ' + str(t) + ' s':>9}" for t in times) + f"{'wrong stops':>13}")
+    for name, kind, snr in (("none", None, 0), ("talking, music +6 dB", "talking", 6),
+                            ("crowd, equally loud", "crowd", 0), ("traffic, equally loud", "street & traffic", 0),
+                            ("rain & wind, noise +6 dB", "rain & wind", -6)):
+        hits, wrong = [], 0
+        for d, q in clips.items():
+            y = q if kind is None else mix(q, noises[kind], snr, rng)
+            t, ok = first_sure(y, d)
+            hits.append(t)
+            wrong += ok is False
+        n = len(hits)
+        print(f"{name:<26}" + "".join(f"{sum(h is not None and h <= t for h in hits) / n:>9.2f}" for t in times)
+              + f"{wrong:>13}")
+    stops = sum(first_sure(y, -1)[0] is not None for y in out_clips)
+    print(f"songs not indexed: {stops} of {len(out_clips)} stopped early (should be 0)")
 
 
 if __name__ == "__main__":

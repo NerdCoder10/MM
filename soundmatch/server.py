@@ -599,6 +599,24 @@ def identify_song(file: UploadFile = File(...), hint: str = Form("", max_length=
     return out
 
 
+@app.post("/api/identify/quick")
+def identify_quick(file: UploadFile = File(...)):
+    """Is the start of a recording already enough? Fingerprints only, so the
+    page can stop listening as soon as the song is certain."""
+    from . import identify
+
+    data = file.file.read(MAX_UPLOAD + 1)
+    if len(data) > MAX_UPLOAD:
+        raise HTTPException(413, "Recording too large (40 MB max).")
+    if len(data) < 1000:
+        return {"sure": False, "confidence": 0.0, "seconds": 0}
+    try:
+        return identify.quick_check(data)
+    except ValueError:
+        # A partial recording that doesn't decode yet: keep listening.
+        return {"sure": False, "confidence": 0.0, "seconds": 0}
+
+
 @app.get("/api/find")
 def find_song(q: str, limit: int = 10):
     """Song search for the Identify page: the catalog and Deezer together

@@ -448,6 +448,26 @@ def match_audio(y_fp: np.ndarray, hum: int | None, only: set[int] | None = None)
     return sorted(out.values(), key=lambda m: -m["score"])
 
 
+QUICK_SURE = 0.85  # stop listening early at this confidence
+
+
+def quick_check(source: bytes | str) -> dict:
+    """Fingerprints only, for the first seconds of a recording still in
+    progress: tells the page whether it can stop listening. No neural
+    model, no searching new previews: a few hundred milliseconds."""
+    return quick_match(decode(source, FP_SR, MAX_SECONDS))
+
+
+def quick_match(y_fp: np.ndarray) -> dict:
+    matches = match_audio(y_fp, _hum(y_fp, FP_SR))[:2]
+    if not matches or matches[0]["score"] < MATCH_MIN:
+        return {"sure": False, "confidence": 0.0, "seconds": round(len(y_fp) / FP_SR, 1)}
+    runner = matches[1]["score"] if len(matches) > 1 else 0
+    conf = confidence(matches[0]["score"], runner)
+    return {"sure": conf >= QUICK_SURE, "confidence": round(conf, 2),
+            "deezer_id": int(matches[0]["deezer_id"]), "seconds": round(len(y_fp) / FP_SR, 1)}
+
+
 # ---------------------------------------------------------------- pipeline
 SHORTLIST = 40  # sound-alike songs whose previews are checked on the spot
 MAX_SECONDS = 25
