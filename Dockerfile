@@ -18,9 +18,11 @@ COPY scripts scripts
 COPY data data
 
 # Build the catalog and language model at image build time so the
-# container starts in seconds. With DEEP=1 also fetch the audio model.
+# container starts in seconds. With DEEP=1 also fetch the audio and speech models.
+# data/fingerprints (Identify's index, built with scripts/build_fingerprints.py)
+# is copied in when present.
 RUN python -c "from soundmatch.catalog import load_catalog; from soundmatch.recommender import Recommender; Recommender(load_catalog())" \
- && if [ "$DEEP" = "1" ]; then python -c "from soundmatch import deep; deep.embed_text(['warm up'])"; fi
+ && if [ "$DEEP" = "1" ]; then python -c "from soundmatch import deep, lyrics_heard; deep.embed_text(['warm up']); lyrics_heard.warm()"; fi
 
 ENV SOUNDMATCH_DEEP=$DEEP
 EXPOSE 8000

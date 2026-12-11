@@ -51,9 +51,17 @@ def _model():
     global _pipe
     with _lock:
         if _pipe is None:
+            import transformers
             from transformers import pipeline
 
-            _pipe = pipeline("automatic-speech-recognition", model=MODEL, device="cpu")
+            transformers.logging.set_verbosity_error()  # per-call deprecation chatter
+            pipe = pipeline("automatic-speech-recognition", model=MODEL, device="cpu")
+            gc = pipe.model.generation_config
+            gc.max_length = None
+            gc.max_new_tokens = 64  # a 25 s clip has fewer words; stops runaway loops
+            gc.no_repeat_ngram_size = 4
+            gc.task = "transcribe"
+            _pipe = pipe
     return _pipe
 
 
@@ -89,7 +97,5 @@ def transcribe(y16: np.ndarray) -> str:
         return ""
     asr = _model()
     with _run_lock:
-        out = asr(np.ascontiguousarray(y16, dtype=np.float32),
-                  generate_kwargs={"task": "transcribe", "max_new_tokens": 64,
-                                   "no_repeat_ngram_size": 4, "max_length": None})
+        out = asr(np.ascontiguousarray(y16, dtype=np.float32))
     return clean(out.get("text", ""))
