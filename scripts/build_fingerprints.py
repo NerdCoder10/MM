@@ -6,6 +6,7 @@ build can stop and resume at any time). At the end, or with --pack, all of
 them are packed into the memory-mapped table in data/fingerprints/.
 
     python scripts/build_fingerprints.py --min-popularity 50   # ~18,500 songs, ~1 h
+    python scripts/build_fingerprints.py --min-popularity 0    # whole catalog, ~2 h, 1.5 GB
     python scripts/build_fingerprints.py --pack                # pack what is there
 
 Songs that are not packed still work: the server loads data/fp_cache/ too.

@@ -62,7 +62,7 @@ docker run -p 8000:8000 -v soundmatch-cache:/app/data/deep_cache soundmatch   # 
 The **🎙 Identify a song that's playing** link opens a Shazam-style page in its own tab. Tap the button and hold the phone or laptop near the music (or upload a recording), and it:
 
 1. **Checks the background noise.** It measures how loud the steady noise is, removes mains hum (50/60 Hz) and steady noise such as fans, engines and hiss, and names background sounds (talking, crowd chatter, traffic, rain, a dog…) with a classifier trained on real recordings mixed under real songs.
-2. **Matches sound fingerprints**, Shazam-style. Spectrogram peaks are paired into hashes, and the right song is the one where many hashes agree on one time offset. Noise can hide peaks, but it rarely creates pairs that line up with a song, so both the raw and the cleaned recording are matched. The index holds 30 s previews of the 17,900 most popular catalog songs, about 4,000 hashes per song. It is memory-mapped, so it costs little memory.
+2. **Matches sound fingerprints**, Shazam-style. Spectrogram peaks are paired into hashes, and the right song is the one where many hashes agree on one time offset. Noise can hide peaks, but it rarely creates pairs that line up with a song, so both the raw and the cleaned recording are matched. The index holds 30 s previews of the whole catalog (40,013 songs), about 4,000 hashes per song. It is memory-mapped, so it costs little memory.
 3. **Finds songs outside the index** in two ways. The neural model shortlists the 40 songs that sound most alike, and their previews are fingerprinted on the spot and kept for next time. Any **words you heard** are used too: a title, an artist, or a line of the lyrics.
 4. **Shows every likely song**, each with a confidence, the reason it was picked, a 30 s preview, the **YouTube video** (embedded via youtube-nocookie, loaded only when you ask) and a link to find similar songs.
 
@@ -70,26 +70,28 @@ Songs it was sure about are kept under **Your recent finds**, in the browser onl
 
 **Search by lyrics.** The page's search box combines the catalog, Deezer (with typos forgiven) and lyric search. Neither the catalog nor Deezer index lyrics, but YouTube's lyric videos do, so the top video titles vote for an artist and title, which is then resolved on Deezer. A single remembered line found the right song in English, Spanish and Hindi/Punjabi tests ("we were both young when i first saw you" → Taylor Swift, Love Story).
 
-To build the fingerprint index (resumable, most popular songs first, about 45 minutes for 17,900 songs, 670 MB, not in git) and train the background-sound classifier (about 1 hour):
+To build the fingerprint index (resumable, most popular songs first, about 2 hours for the whole catalog at 6 songs a second, 1.5 GB, not in git) and train the background-sound classifier (about 1 hour):
 
 ```bash
-python scripts/build_fingerprints.py --min-popularity 50
+python scripts/build_fingerprints.py --min-popularity 0
 python scripts/train_noise.py
 ```
 
 Without the fingerprint index, Identify still works through the neural shortlist and your words, but it finds far fewer songs.
 
-**Accuracy.** `python scripts/evaluate_identify.py` cuts a 15 s clip from 100 indexed songs and mixes in real background recordings: ESC-50 sounds from the fold held out of classifier training, and real voices.
+**Accuracy.** `python scripts/evaluate_identify.py --seconds 15` cuts a 15 s clip from 100 indexed songs and mixes in real background recordings: ESC-50 sounds from the fold held out of classifier training, and real voices.
 
 | Background | music 6 dB louder | equally loud | noise 6 dB louder |
 |---|---|---|---|
 | none | 100% | | |
-| one person talking | 99% | 97% | 94% |
-| crowd chatter (3–6 voices) | 96% | 93% | 80% |
-| street & traffic (engines, horns, sirens, trains) | 98% | 91% | 86% |
-| rain & wind | 93% | 89% | 71% |
-| household & people (vacuum, clapping, dog…) | 97% | 94% | 89% |
-| talking, through a phone-like mic (300–3400 Hz) | 97% | 99% | 94% |
+| one person talking | 99% | 97% | 92% |
+| crowd chatter (3–6 voices) | 95% | 89% | 84% |
+| street & traffic (engines, horns, sirens, trains) | 96% | 93% | 89% |
+| rain & wind | 95% | 88% | 73% |
+| household & people (vacuum, clapping, dog…) | 98% | 94% | 86% |
+| talking, through a phone-like mic (300–3400 Hz) | 98% | 97% | 93% |
+
+Measured on the full 40,013-song index; with the earlier 17,900-song index the numbers were within a few points (different sample songs), so doubling the index made no measurable difference.
 
 **Naming the background sound** (`python scripts/train_noise.py` reports this on held-out sounds and songs): with false alarms on plain music kept at 5%, it names the right one of 37 background sounds in 76% of clips where the noise is louder than the music, 64% where they are about equally loud, and 32% where the music is clearly louder (quiet background sounds are hard to hear under music, and also matter least for matching). A small neural network on top of the neural audio model did 10–20 points better than a linear classifier, and much better than matching the sound against text labels alone (26%).
 
