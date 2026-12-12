@@ -119,7 +119,14 @@ The charts and the catalog often hold one recording twice (a single and its albu
 
 A silent recording (a muted or blocked microphone) is reported as such instead of being matched.
 
-**What it can't do:** a song is matched against its 30 s preview, so a recording from another part of the song is only found by the words sung, its sound (listed as "Sounds like", with previews to check) or your words. Live versions, covers and humming don't fingerprint-match the studio recording.
+**Any part of a song, and humming: a recognition service (optional).** The index holds a 30 s preview of each song, so a recording from another part of a song can only be found through its words, and a hummed tune not at all. Services that license whole catalogs fix both, and Identify can use one when the server owner provides credentials (they are paid services; AudD's first 300 requests are free):
+
+- **AudD** (`SOUNDMATCH_AUDD_TOKEN`): whole songs. Tested live: a clip of Redbone's "Come and Get Your Love" that the index didn't have came back as the right song and Deezer id, placed 1:09 into the full song.
+- **ACRCloud** (`SOUNDMATCH_ACR_HOST`, `SOUNDMATCH_ACR_KEY`, `SOUNDMATCH_ACR_SECRET`, from an ACRCloud project): whole songs, and hummed or sung tunes when the project includes humming recognition (its documentation describes the humming results but not how to switch them on). Built from ACRCloud's documented request signing and response format and checked against their examples in tests; not tried against the live service, as it has no free test key.
+
+A service is asked only when the fingerprints found nothing, in parallel with listening for words, so it adds little waiting. The loudest 15 s of the recording is sent, and the page says so, and which service, once one is set up. A whole-song answer is shown first as a match; a hummed one as "Fits the tune". Songs they name that have a Deezer preview are fingerprinted, so the index learns them. Without credentials nothing is sent anywhere.
+
+**What it can't do:** a song is matched against its 30 s preview, so a recording from another part of the song is only found by the words sung, its sound (listed as "Sounds like", with previews to check) or your words. Live versions, covers and humming don't fingerprint-match the studio recording. A recognition service (above) removes the first limit, and with ACRCloud's humming recognition the last.
 
 ## Accuracy
 
@@ -183,7 +190,7 @@ A 👎 drops that artist's other songs but doesn't push down everything that sou
 - `GET /api/media?title=&artist=` returns cover art and a preview URL for a song outside the catalog
 - `GET /api/about` returns catalog size, calibration accuracy, whether deep listening is available and how much of the catalog the index covers
 
-Settings (environment variables): `SOUNDMATCH_DEEP=0` turns off deep listening. `SOUNDMATCH_HEAVY_SLOTS` sets how many audio analyses run at once (default 2). `SOUNDMATCH_TORCH_THREADS` limits the CPU threads the neural model uses. `SOUNDMATCH_ASR=0` stops Identify listening for sung words, and `SOUNDMATCH_ASR_MODEL` picks the speech model (default `openai/whisper-small`). `SOUNDMATCH_CHARTS=0` stops the daily chart refresh.
+Settings (environment variables): `SOUNDMATCH_DEEP=0` turns off deep listening. `SOUNDMATCH_HEAVY_SLOTS` sets how many audio analyses run at once (default 2). `SOUNDMATCH_TORCH_THREADS` limits the CPU threads the neural model uses. `SOUNDMATCH_ASR=0` stops Identify listening for sung words, and `SOUNDMATCH_ASR_MODEL` picks the speech model (default `openai/whisper-small`). `SOUNDMATCH_CHARTS=0` stops the daily chart refresh, and `SOUNDMATCH_CHART_ARTISTS` sets how many popular artists' top songs it indexes (default 5,000). `SOUNDMATCH_AUDD_TOKEN`, or `SOUNDMATCH_ACR_HOST` with `SOUNDMATCH_ACR_KEY` and `SOUNDMATCH_ACR_SECRET`, turn on a full-song recognition service (see Identify).
 
 Analysing a song outside the catalog takes about 3 seconds the first time; the result is cached in `data/analysis_cache/`, so asking again takes under 0.1 s.
 

@@ -633,6 +633,16 @@ def identify_quick(file: UploadFile = File(...)):
         return {"sure": False, "confidence": 0.0, "seconds": 0}
 
 
+@app.get("/api/identify/info")
+def identify_info():
+    """Which full-song recognition services this server uses, if any, so the
+    page can say what it can recognise and where recordings may be sent."""
+    from . import external
+
+    services = external.services()
+    return {"services": services, "humming": "ACRCloud" in services}
+
+
 @app.get("/api/find")
 def find_song(q: str, limit: int = 10):
     """Song search for the Identify page: the catalog and Deezer together

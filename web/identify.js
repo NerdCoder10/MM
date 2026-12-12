@@ -184,6 +184,8 @@ function confidenceLabel(c) {
   if (c.kind === "fingerprint") return c.confidence >= 0.8 ? "Match" : c.confidence >= 0.5 ? "Likely match" : "Possible match";
   if (c.kind === "words") return "Fits your words";
   if (c.kind === "heard") return "Fits the words sung";
+  if (c.kind === "service") return c.confidence >= 0.5 ? `Match (${c.service})` : `Possible match (${c.service})`;
+  if (c.kind === "hummed") return `Fits the tune (${c.service})`;
   return "Sounds like";
 }
 
@@ -191,7 +193,7 @@ function card(c, extra = "") {
   const q = `${c.artists} ${c.title}`;
   const similar = c.in_catalog
     ? `/?seeds=${encodeURIComponent(c.track_id)}`
-    : `/?deezer=${encodeURIComponent(c.deezer_id)}&title=${encodeURIComponent(c.title)}`;
+    : c.deezer_id ? `/?deezer=${encodeURIComponent(c.deezer_id)}&title=${encodeURIComponent(c.title)}` : "";
   const li = document.createElement("li");
   li.className = "idm";
   li.innerHTML = `
@@ -206,7 +208,7 @@ function card(c, extra = "") {
     <div class="idm-actions">
       ${c.deezer_id ? `<button class="btn small" data-act="preview">▶ 30 s preview</button>` : ""}
       <button class="btn small" data-act="youtube">▶ YouTube</button>
-      <a class="btn small ghost" href="${similar}" target="_blank" rel="noopener">Find similar songs</a>
+      ${similar ? `<a class="btn small ghost" href="${similar}" target="_blank" rel="noopener">Find similar songs</a>` : ""}
     </div>
     <div class="player" hidden></div>`;
   li.querySelector("[data-act=preview]")?.addEventListener("click", (e) => playPreview(li, c, e.currentTarget));
@@ -423,3 +425,14 @@ $("#auto").addEventListener("change", (e) => {
     if (recorder?.state === "recording") stopListening();
   }
 });
+
+/* ------------------------------------------------ recognition services */
+api("/api/identify/info").then((info) => {
+  if (!info?.services?.length) return;
+  const names = info.services.join(" and ");
+  const hint = $("#listen-hint");
+  hint.textContent = "Listens for up to 15 seconds and stops as soon as it is sure (tap again to stop). " +
+    "Longer is better in a noisy room. It recognises recorded songs, including the words sung, and any part of a song through " +
+    names + (info.humming ? "; you can also hum or sing the tune." : "; humming and whistling can't be identified yet.") +
+    ` Recordings this site can't recognise by itself (up to 15 seconds) are sent to ${names} to check.`;
+}).catch(() => {});

@@ -35,7 +35,7 @@ import numpy as np
 import scipy.ndimage
 import scipy.signal
 
-from . import DATA_DIR, lyrics_heard
+from . import DATA_DIR, external, lyrics_heard
 
 FP_SR = 11025
 N_FFT = 1024
@@ -676,6 +676,14 @@ def _words_heard(source) -> str:
         return ""
 
 
+def _from_service(source) -> list[dict]:
+    """Songs a configured recognition service finds in the recording."""
+    try:
+        return external.recognise(decode(source, external.SR, MAX_SECONDS))
+    except Exception:
+        return []
+
+
 def _short(text: str, n: int = 12) -> str:
     words = text.split()
     return " ".join(words[:n]) + ("…" if len(words) > n else "")
@@ -749,6 +757,11 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
     words_job = None
     if not found and use_neural and lyrics_heard.available():
         words_job = ThreadPoolExecutor(1).submit(_words_heard, source)
+    # A full-song recognition service, if the server owner set one up: it
+    # knows the whole song (and, with ACRCloud, hummed tunes).
+    service_job = None
+    if not found and external.available():
+        service_job = ThreadPoolExecutor(1).submit(_from_service, source)
     sound_alike: dict[int, float] = {}
     emb = None
     # 2. Not found: shortlist by sound with the neural model, fingerprint
@@ -785,9 +798,32 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
                     best[m["deezer_id"]] = {**m, "via_words": True}
             matches = sorted(best.values(), key=lambda m: -m["score"])
 
+    service = service_job.result() if service_job else []
+    service_ids = [x["deezer_id"] for x in service if x["deezer_id"]]
+    if service_ids:  # their previews are worth having in the index too
+        fingerprint_many(service_ids)
+
     # Candidates: fingerprint matches, then sound-alike and word matches.
     scores = [m["score"] for m in matches]
     out, seen, same = [], set(), set()
+    fp_sure = bool(matches and matches[0]["score"] >= MATCH_MIN
+                   and confidence(matches[0]["score"], runner_up(scores)) >= 0.5)
+    if not fp_sure:
+        for x in service[:3]:
+            song = (_song(eng, x["deezer_id"], row_of) if x["deezer_id"] else None) or {
+                "title": x["title"], "artists": x["artists"], "cover": None, "track_id": "",
+                "deezer_id": x["deezer_id"], "in_catalog": False, "genres": []}
+            key = _same_song_key(song)
+            if key in same:
+                continue
+            same.add(key)
+            what = "the hummed or sung tune" if x["humming"] else "the whole song"
+            conf = x["score"] * (0.6 if x["humming"] else 0.95)
+            out.append({**song, "confidence": round(conf, 2), "kind": "hummed" if x["humming"] else "service",
+                        "service": x["service"],
+                        "why": f"Recognised by {x['service']}, which matches {what}"})
+            if x["deezer_id"]:
+                seen.add(x["deezer_id"])
     for i, m in enumerate(matches):
         if m["score"] < 6 and out:
             break
@@ -834,7 +870,7 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
                                                 + (" (and it sounds alike)" if alike else "")})
             seen.add(did)
     # With a sure match, a few alternatives are enough.
-    sure = bool(out and out[0]["kind"] == "fingerprint" and out[0]["confidence"] >= 0.5)
+    sure = bool(out and out[0]["kind"] in ("fingerprint", "service") and out[0]["confidence"] >= 0.5)
     cap = min(8, len(out) + 3) if sure else 8
     sims = sorted(sound_alike.values(), reverse=True)
     hi, lo = (sims[0], sims[min(9, len(sims) - 1)]) if sims else (1.0, 0.0)
@@ -854,4 +890,5 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
             seen.add(did)
     noise = noise_job.result()
     return {"seconds": round(seconds, 1), "noise": noise, "found": sure, "heard": heard,
+            "service": ", ".join(external.services()) if service_job else "",
             "candidates": out, "indexed_songs": len(index()), "took_s": round(time.time() - t0, 1)}
