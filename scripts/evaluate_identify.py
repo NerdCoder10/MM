@@ -101,7 +101,7 @@ def main():
                 y = scipy.signal.sosfilt(phone, y)
             y = y.astype(np.float32)
             res = identify.match_audio(y, identify._hum(y, SR))
-            right += bool(res) and res[0]["deezer_id"] == d and res[0]["score"] >= identify.MATCH_MIN
+            right += bool(res) and res[0]["score"] >= identify.MATCH_MIN and same_song(res[0]["deezer_id"], d)
         return right / len(clips)
 
     if args.early:
@@ -112,6 +112,23 @@ def main():
     for kind in noises:
         print(f"{kind:<22}" + "".join(f"{run(kind, s):>{w}.2f}" for s, w in ((6, 18), (0, 14), (-6, 19))))
     print(f"{'talking, phone mic':<22}" + "".join(f"{run('talking', s, True):>{w}.2f}" for s, w in ((6, 18), (0, 14), (-6, 19))))
+
+
+_titles: dict[int, tuple] = {}
+
+
+def same_song(a: int, b: int) -> bool:
+    """The same id, or another release of the same recording (single and
+    album): Identify lists those as one song."""
+    if a == b:
+        return True
+    from soundmatch.catalog import base_title, normalize
+
+    for d in (a, b):
+        if d not in _titles:
+            t = deezer.track(d) or {}
+            _titles[d] = (normalize(base_title(t.get("title") or "")), normalize(t.get("artist") or ""))
+    return bool(_titles[a][0]) and _titles[a] == _titles[b]
 
 
 def mix(q, pool, snr, rng):
