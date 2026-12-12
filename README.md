@@ -62,7 +62,7 @@ docker run -p 8000:8000 -v soundmatch-cache:/app/data/deep_cache soundmatch   # 
 The **🎙 Identify a song that's playing** link opens a Shazam-style page in its own tab. Tap the button and hold the phone or laptop near the music (or upload a recording), and it:
 
 1. **Checks the background noise.** It measures how loud the steady noise is, removes mains hum (50/60 Hz) and steady noise such as fans, engines and hiss, and names background sounds (talking, crowd chatter, traffic, rain, a dog…) with a classifier trained on real recordings mixed under real songs.
-2. **Matches sound fingerprints**, Shazam-style. Spectrogram peaks are paired into hashes, and the right song is the one where many hashes agree on one time offset. Noise can hide peaks, but it rarely creates pairs that line up with a song, so both the raw and the cleaned recording are matched. The index holds 30 s previews of the whole catalog (40,013 songs), about 4,000 hashes per song. It is memory-mapped, so it costs little memory.
+2. **Matches sound fingerprints**, Shazam-style. Spectrogram peaks are paired into hashes, and the right song is the one where many hashes agree on one time offset. Noise can hide peaks, but it rarely creates pairs that line up with a song, so both the raw and the cleaned recording are matched. The index holds 30 s previews of the whole catalog (40,013 songs) plus the songs on Deezer's charts (6,392 more, see below): 46,405 songs, about 4,000 hashes per song, 1.7 GB. It is memory-mapped, so it costs little memory.
 3. **Finds songs outside the index** in three ways. The neural model shortlists the 40 songs that sound most alike, and their previews are fingerprinted on the spot and kept for next time. It **listens for the words sung**: a speech recogniser (Whisper, run on the server) writes them down and the lyric search looks them up, which works on any part of a song with vocals. Any **words you heard** are used too: a title, an artist, or a line of the lyrics.
 4. **Shows every likely song**, each with a confidence, the reason it was picked, a 30 s preview, the **YouTube video** (embedded via youtube-nocookie, loaded only when you ask) and a link to find similar songs.
 
@@ -85,15 +85,15 @@ Without the fingerprint index, Identify still works through the neural shortlist
 
 | Background | music 6 dB louder | equally loud | noise 6 dB louder |
 |---|---|---|---|
-| none | 100% | | |
-| one person talking | 99% | 97% | 92% |
-| crowd chatter (3–6 voices) | 95% | 89% | 84% |
-| street & traffic (engines, horns, sirens, trains) | 96% | 93% | 89% |
-| rain & wind | 95% | 88% | 73% |
-| household & people (vacuum, clapping, dog…) | 98% | 94% | 86% |
-| talking, through a phone-like mic (300–3400 Hz) | 98% | 97% | 93% |
+| none | 99% | | |
+| one person talking | 98% | 98% | 98% |
+| crowd chatter (3–6 voices) | 98% | 93% | 92% |
+| street & traffic (engines, horns, sirens, trains) | 98% | 93% | 90% |
+| rain & wind | 97% | 92% | 78% |
+| household & people (vacuum, clapping, dog…) | 97% | 96% | 90% |
+| talking, through a phone-like mic (300–3400 Hz) | 99% | 99% | 98% |
 
-Measured on the full 40,013-song index; with the earlier 17,900-song index the numbers were within a few points (different sample songs), so doubling the index made no measurable difference.
+Measured on the 46,405-song index (catalog plus charts); with the 17,900- and 40,013-song indexes the numbers were within a few points (different sample songs), so the larger index made no measurable difference. The one clean miss is a song whose other release (single and album) lined up just as well.
 
 **Naming the background sound** (`python scripts/train_noise.py` reports this on held-out sounds and songs): with false alarms on plain music kept at 5%, it names the right one of 37 background sounds in 76% of clips where the noise is louder than the music, 64% where they are about equally loud, and 32% where the music is clearly louder (quiet background sounds are hard to hear under music, and also matter least for matching). A small neural network on top of the neural audio model did 10–20 points better than a linear classifier, and much better than matching the sound against text labels alone (26%).
 
@@ -111,7 +111,9 @@ A song counts as found only when its fingerprint score is clearly above chance: 
 
 Songs not in the index never stopped a recording early (120 tried; the one exception was a white-noise sleep track matching another white-noise track by the same artist). With crowd chatter as loud as the music, a browser test with a recorded microphone now shows the answer about 5 seconds after tapping, instead of 17.
 
-**Current hits.** The catalog stops at the songs it was built from, so Identify also fingerprints the songs on Deezer's charts: the worldwide chart, one per genre, and the top 100 of every country plus recent years' tops (about 7,400 songs). The server refreshes them once a day in the background, adding new entries without a restart (`scripts/update_charts.py` does the first, large batch; `SOUNDMATCH_CHARTS=0` turns it off). New fingerprints are merged into the memory-mapped table in one streamed pass, and the server picks up the repacked table by itself.
+**Current hits.** The catalog stops at the songs it was built from, so Identify also fingerprints the songs on Deezer's charts: the worldwide chart, one per genre, and the top 100 of every country plus recent years' tops (about 7,400 songs). The server refreshes them once a day in the background, adding new entries without a restart (`scripts/update_charts.py` does the first, large batch; `SOUNDMATCH_CHARTS=0` turns it off). New fingerprints are merged into the memory-mapped table in one streamed pass, and the server picks up the repacked table by itself. Before the charts, none of five recent hits tried (Espresso, Birds of a Feather, Flowers, Die With a Smile, A Bar Song) was found through crowd chatter; now all five are, at 99%, in about a second.
+
+The charts and the catalog often hold one recording twice (a single and its album, a soundtrack edition). Both line up equally well, which used to read as total doubt; a runner-up that lines up at least half as well as the best match (and far above chance) is now taken as the same recording, and releases of one song are listed once. In checks, 60 of 60 chart songs were found with certainty, and of 90 songs not in the index the only one reported as found was a radio edit of an indexed song.
 
 **Words sung** (`python scripts/evaluate_words.py`): with fingerprints switched off, 51 popular songs, 12 s clips with crowd chatter 6 dB under the music, the words alone put the right song first for 18–20% of songs with Whisper-base (2.2 s per clip) and 25% with Whisper-small (7.8 s; set `SOUNDMATCH_ASR_MODEL=openai/whisper-small`). That is modest, but it runs only when the fingerprints found nothing, and then it is often the only clue. Whisper was trained on speech, so on music it sometimes invents stock phrases ("Thank you for watching") or repeats one phrase; both are filtered out before searching. Ordering the lyric matches by how much they also sound like the recording barely changed the results (+2 points). `SOUNDMATCH_ASR=0` turns it off.
 

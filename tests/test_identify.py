@@ -174,3 +174,10 @@ def test_silent_recording_is_reported(tmp_path):
     sf.write(p, np.zeros(SR * 6, np.float32), SR)
     with pytest.raises(ValueError, match="silent"):
         identify.identify_recording(str(p), eng=None, use_neural=False)
+
+
+def test_twin_releases_do_not_lower_confidence():
+    assert identify.runner_up([239, 239, 5]) == 5  # same recording twice: the real runner-up is 5
+    assert identify.runner_up([40, 6]) == 6  # a chance match counts
+    assert identify.runner_up([12, 9, 4]) == 9  # weak matches: no twin assumed
+    assert identify.confidence(239, identify.runner_up([239, 239, 5])) > 0.9

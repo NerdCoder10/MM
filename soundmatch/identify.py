@@ -538,6 +538,21 @@ def confidence(score: int, runner_up: int) -> float:
 
 
 MATCH_MIN = 8  # aligned hashes for a song to count as found
+TWIN_SHARE = 0.5  # a runner-up this close (and well above chance) is the same recording
+
+
+def runner_up(scores: list[int]) -> int:
+    """The best score of a *different* song, for confidence. Charts and the
+    catalog often hold one recording twice (single and album release, a
+    soundtrack edition): both line up equally, which is no doubt at all.
+    Chance matches line up at most ~6 hashes, so a runner-up with at least
+    half the best score and twice MATCH_MIN is taken as the same recording."""
+    if not scores:
+        return 0
+    for s in scores[1:]:
+        if not (s >= TWIN_SHARE * scores[0] and s >= 2 * MATCH_MIN):
+            return s
+    return 0
 
 
 QUERY_DENSITY, QUERY_FANOUT = 64, 12  # tuned on noisy clips (see README)
@@ -566,11 +581,10 @@ def quick_check(source: bytes | str) -> dict:
 
 
 def quick_match(y_fp: np.ndarray) -> dict:
-    matches = match_audio(y_fp, _hum(y_fp, FP_SR))[:2]
+    matches = match_audio(y_fp, _hum(y_fp, FP_SR))[:6]
     if not matches or matches[0]["score"] < MATCH_MIN:
         return {"sure": False, "confidence": 0.0, "seconds": round(len(y_fp) / FP_SR, 1)}
-    runner = matches[1]["score"] if len(matches) > 1 else 0
-    conf = confidence(matches[0]["score"], runner)
+    conf = confidence(matches[0]["score"], runner_up([m["score"] for m in matches]))
     return {"sure": conf >= QUICK_SURE, "confidence": round(conf, 2),
             "deezer_id": int(matches[0]["deezer_id"]), "seconds": round(len(y_fp) / FP_SR, 1)}
 
@@ -645,6 +659,13 @@ def _row_of(idx, df=None) -> dict:
         _row_cache.clear()
         _row_cache[key] = dict(zip(idx.deezer_id[ok].astype(np.int64).tolist(), ok.tolist()))
     return _row_cache[key]
+
+
+def _same_song_key(song: dict) -> tuple[str, str]:
+    from .catalog import base_title, normalize
+
+    first_artist = str(song.get("artists") or "").split(",")[0]
+    return normalize(base_title(song.get("title") or "")), normalize(first_artist)
 
 
 def _words_heard(source) -> str:
@@ -739,16 +760,20 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
 
     # Candidates: fingerprint matches, then sound-alike and word matches.
     scores = [m["score"] for m in matches]
-    out, seen = [], set()
+    out, seen, same = [], set(), set()
     for i, m in enumerate(matches):
         if m["score"] < 6 and out:
             break
-        runner = scores[i + 1] if i + 1 < len(scores) else 0
-        conf = confidence(m["score"], runner if i == 0 else scores[0])
+        conf = confidence(m["score"], runner_up(scores) if i == 0 else scores[0])
         if conf <= 0 and m["score"] < MATCH_MIN:
             continue
         song = _song(eng, m["deezer_id"], row_of)
+        key = song and _same_song_key(song)
+        if song and key in same:  # another release of a song already listed
+            seen.add(m["deezer_id"])
+            continue
         if song:
+            same.add(key)
             why = f"Fingerprint match: {m['score']} sound points line up"
             if m.get("via") == "cleaned":
                 why += " after filtering out the background"
@@ -759,7 +784,10 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
         if did in seen or len(out) >= 8:
             continue
         song = _song(eng, did, row_of)
+        if song and _same_song_key(song) in same:
+            continue
         if song:
+            same.add(_same_song_key(song))
             out.append({**song, "confidence": 0.3 if did in sound_alike else 0.15, "kind": "words",
                         "why": "Matches the words you entered" + (" and sounds alike" if did in sound_alike else "")})
             seen.add(did)
@@ -767,7 +795,10 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
         if did in seen or len(out) >= 8:
             continue
         song = _song(eng, did, row_of)
+        if song and _same_song_key(song) in same:
+            continue
         if song:
+            same.add(_same_song_key(song))
             alike = did in sound_alike
             out.append({**song, "confidence": (0.35 if alike else 0.25) if k == 0 else (0.15 if alike else 0.1),
                         "kind": "heard", "why": f"Words heard in the recording: \u201c{_short(heard)}\u201d"
@@ -782,7 +813,10 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
         if did in seen or len(out) >= cap:
             continue
         song = _song(eng, did, row_of)
+        if song and _same_song_key(song) in same:
+            continue
         if song:
+            same.add(_same_song_key(song))
             # Up to 25%, by how close it is compared with the shortlist.
             rel = (sim - lo) / (hi - lo + 1e-6)
             out.append({**song, "confidence": round(float(np.clip(0.05 + 0.2 * rel, 0.03, 0.25)), 2),
