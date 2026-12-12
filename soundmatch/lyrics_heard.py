@@ -19,7 +19,7 @@ import threading
 
 import numpy as np
 
-MODEL = os.environ.get("SOUNDMATCH_ASR_MODEL", "openai/whisper-base")
+MODEL = os.environ.get("SOUNDMATCH_ASR_MODEL", "openai/whisper-small")  # 29% vs 18% (base); see README
 ENABLED = os.environ.get("SOUNDMATCH_ASR", "1") != "0"
 SR = 16000
 SEPARATE = os.environ.get("SOUNDMATCH_ASR_SEPARATE", "0") == "1"  # isolate vocals first (Demucs)
