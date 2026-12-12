@@ -29,7 +29,12 @@ MIN_WORDS = 4  # distinct words needed before a transcript is searched
 _STOCK = re.compile(
     r"thank(s| you) (so much )?for watching|please subscribe|subscribe to|like and subscribe|"
     r"see you (in the )?next (time|video)|subtitles? (by|from)|captions? by|translated by|"
-    r"amara\.org|www\.|\.com|♪|\[music\]|\(music\)|\[applause\]",
+    r"amara\.org|www\.|\.com|♪|\[music\]|\(music\)|\[applause\]|"
+    # The same credits and sign-offs in the other languages Whisper saw on
+    # subtitled videos; a credit takes the rest of its sentence with it.
+    r"(sous[- ]?titr|subt[ií]tul|untertitel|sottotitol|legenda)[^.!?\n]*|"
+    r"merci d'avoir regard[ée]|gracias por (ver|mirar)|vielen dank f[üu]rs? zu(schauen|sehen)|"
+    r"grazie per la visione|obrigad[oa] por assistir|продолжение следует|редактор субтитров[^.!?\n]*",
     re.I,
 )
 

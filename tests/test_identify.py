@@ -125,6 +125,9 @@ def test_heard_words_drop_stock_phrases_and_loops():
     from soundmatch.lyrics_heard import clean
 
     assert clean("Thank you for watching.") == ""
+    assert clean("Sous-titres réalisés par la communauté d'Amara.org") == ""
+    assert clean("Untertitel im Auftrag des ZDF für funk, 2017") == ""
+    assert clean("Gracias por ver el video.") == ""
     assert clean("I don't know, I don't know, I don't know, I don't know") == ""  # too few distinct words
     assert clean("jealousy, turning saints into the sea, jealousy, jealousy, jealousy") == \
         "jealousy turning saints into the sea jealousy"

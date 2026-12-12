@@ -85,15 +85,15 @@ Without the fingerprint index, Identify still works through the neural shortlist
 
 | Background | music 6 dB louder | equally loud | noise 6 dB louder |
 |---|---|---|---|
-| none | 99% | | |
-| one person talking | 98% | 98% | 98% |
-| crowd chatter (3–6 voices) | 98% | 93% | 92% |
-| street & traffic (engines, horns, sirens, trains) | 98% | 93% | 90% |
-| rain & wind | 97% | 92% | 78% |
-| household & people (vacuum, clapping, dog…) | 97% | 96% | 90% |
-| talking, through a phone-like mic (300–3400 Hz) | 99% | 99% | 98% |
+| none | 100% | | |
+| one person talking | 98% | 97% | 97% |
+| crowd chatter (3–6 voices) | 97% | 95% | 93% |
+| street & traffic (engines, horns, sirens, trains) | 98% | 98% | 93% |
+| rain & wind | 98% | 95% | 80% |
+| household & people (vacuum, clapping, dog…) | 99% | 97% | 89% |
+| talking, through a phone-like mic (300–3400 Hz) | 98% | 98% | 96% |
 
-Measured on the 46,405-song index (catalog plus charts); with the 17,900- and 40,013-song indexes the numbers were within a few points (different sample songs), so the larger index made no measurable difference. The one clean miss is a song whose other release (single and album) lined up just as well.
+Measured on the 85,164-song index (100 songs, 15 s clips); with the 17,900-, 40,013- and 46,405-song indexes the numbers were within a few points (different sample songs), so the larger index made no measurable difference. The one clean miss is a song whose other release (single and album) lined up just as well.
 
 **Naming the background sound** (`python scripts/train_noise.py` reports this on held-out sounds and songs): with false alarms on plain music kept at 5%, it names the right one of 37 background sounds in 76% of clips where the noise is louder than the music, 64% where they are about equally loud, and 32% where the music is clearly louder (quiet background sounds are hard to hear under music, and also matter least for matching). A small neural network on top of the neural audio model did 10–20 points better than a linear classifier, and much better than matching the sound against text labels alone (26%).
 
@@ -115,7 +115,7 @@ Songs not in the index never stopped a recording early (120 tried; the one excep
 
 The charts and the catalog often hold one recording twice (a single and its album, a soundtrack edition). Both line up equally well, which used to read as total doubt; a runner-up that lines up at least half as well as the best match (and far above chance) is now taken as the same recording, and releases of one song are listed once. In checks, 60 of 60 chart songs were found with certainty, and of 90 songs not in the index the only one reported as found was a radio edit of an indexed song.
 
-**Words sung** (`python scripts/evaluate_words.py`): with fingerprints switched off, 51 popular songs, 12 s clips with crowd chatter 6 dB under the music, the words alone put the right song first for 29% of songs with Whisper-small (the default, ~8 s per clip) and 18–20% with Whisper-base (~2 s; `SOUNDMATCH_ASR_MODEL=openai/whisper-base`). It runs only when the fingerprints found nothing, and then it is often the only clue: for a recording from another part of a song, the neural "sounds like" list ranks the right song first only 3% of the time (11% in its top 8; measured with the first and last 12 s of 299 previews against 41,000 other songs), so "Sounds like" mostly offers similar songs, not the song itself. Whisper was trained on speech, so on music it sometimes invents stock phrases ("Thank you for watching") or repeats one phrase; both are filtered out before searching. What didn't help: ordering the lyric matches by how much they sound like the recording (+2 points), searching overlapping 7-word windows of the transcript or adding Deezer title search (−2 to 0), and isolating the vocals with Demucs first (17% against 20%, and 3x slower; `SOUNDMATCH_ASR_SEPARATE=1`). The transcription itself is the bottleneck. `SOUNDMATCH_ASR=0` turns it off.
+**Words sung** (`python scripts/evaluate_words.py`): with fingerprints switched off, 51 popular songs, 12 s clips with crowd chatter 6 dB under the music, the words alone put the right song first for 29% of songs with Whisper-small (the default, ~8 s per clip) and 18–20% with Whisper-base (~2 s; `SOUNDMATCH_ASR_MODEL=openai/whisper-base`). It runs only when the fingerprints found nothing, and then it is often the only clue: for a recording from another part of a song, the neural "sounds like" list ranks the right song first only 3% of the time (11% in its top 8; measured with the first and last 12 s of 299 previews against 41,000 other songs), so "Sounds like" mostly offers similar songs, not the song itself. Whisper was trained on speech, so on music it sometimes invents stock phrases ("Thank you for watching") or repeats one phrase; both are filtered out before searching. What didn't help: ordering the lyric matches by how much they sound like the recording (+2 points), searching overlapping 7-word windows of the transcript or adding Deezer title search (−2 to 0), and isolating the vocals with Demucs first (17% against 20%, and 3x slower; `SOUNDMATCH_ASR_SEPARATE=1`). The transcription itself is the bottleneck. An answer for a song the fingerprints don't know takes about 5–7 s on a laptop CPU (about 1 s when they do). Whisper's stock lines in other languages (French and Spanish subtitle credits, for example) are filtered as well. `SOUNDMATCH_ASR=0` turns it off.
 
 A silent recording (a muted or blocked microphone) is reported as such instead of being matched.
 
