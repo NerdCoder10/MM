@@ -2,7 +2,7 @@
 country's top 100 and recent years' tops), so Identify knows current hits.
 
 The server does this by itself once a day; run it by hand for the first,
-large batch (about 7,000 songs, ~20 minutes):
+large batch (about 46,000 songs, ~2 hours):
 
     python scripts/update_charts.py
 """

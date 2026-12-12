@@ -8,6 +8,7 @@ results by how much they sound like the recording. Fingerprints are not used.
 
     python scripts/evaluate_words.py --songs 60
     SOUNDMATCH_ASR_MODEL=openai/whisper-small python scripts/evaluate_words.py
+    python scripts/evaluate_words.py --separate   # vocals isolated with Demucs first
 """
 import argparse
 import io
@@ -48,6 +49,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--songs", type=int, default=60)
     ap.add_argument("--min-popularity", type=int, default=65)
+    ap.add_argument("--separate", action="store_true", help="isolate the vocals with Demucs first")
     args = ap.parse_args()
     eng = server.engine()
     idx, df = eng.deep_index, eng.df
@@ -80,7 +82,7 @@ def main():
         mix = (y + crowd * np.sqrt(np.mean(y ** 2) / np.mean(crowd ** 2)) * 0.5).astype(np.float32)
         n += 1
         t = time.time()
-        words = lyrics_heard.transcribe(mix)
+        words = lyrics_heard.transcribe(mix, separate=args.separate)
         secs.append(time.time() - t)
         if not words:
             continue
@@ -90,7 +92,7 @@ def main():
         hits = [right(d, eng, row_of, s) for d in ids[:3]]
         top1 += bool(hits and hits[0])
         top3 += any(hits)
-    print(f"{lyrics_heard.MODEL}: {n} songs, {np.mean(secs):.1f} s per 12 s clip")
+    print(f"{lyrics_heard.MODEL}{' + vocals separated' if args.separate else ''}: {n} songs, {np.mean(secs):.1f} s per 12 s clip")
     print(f"  usable words heard: {heard / n:.0%}")
     print(f"  right song first:   {top1 / n:.0%}")
     print(f"  right song in top 3: {top3 / n:.0%}")

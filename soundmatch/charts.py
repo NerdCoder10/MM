@@ -1,10 +1,11 @@
-"""Current hits for Identify.
+"""Current hits and popular artists' songs for Identify.
 
 The catalog stops at the songs it was built from, but people mostly try to
 identify what is playing now. Deezer publishes charts: the worldwide chart,
 one per genre, and "Deezer Charts" playlists for each country (the current
-top 100, and each recent year's). Their songs are fingerprinted like the
-catalog, and the server refreshes them once a day (see refresh_loop).
+top 100, and each recent year's). Their songs, and the top tracks of the
+2,000 most-followed artists, are fingerprinted like the catalog, and the
+server refreshes them once a day (see refresh_loop).
 """
 from __future__ import annotations
 
@@ -49,13 +50,40 @@ def chart_ids() -> list[int]:
     return [int(i) for i in dict.fromkeys(ids) if i]
 
 
+TOP_ARTISTS = 2000  # most-followed artists whose top tracks are indexed
+TRACKS_PER_ARTIST = 25
+# Measured on 1,236 popular Deezer songs: the catalog and charts covered 34%;
+# adding the top 25 tracks of the 2,000 most-followed artists covers ~51%
+# (+39,000 songs). 5,000 artists x 50 tracks reached only 56% for 5x the cost.
+
+
+def artist_top_ids(n_artists: int = TOP_ARTISTS, per_artist: int = TRACKS_PER_ARTIST) -> list[int]:
+    """Deezer ids of the most played tracks of the most-followed artists
+    (from data/related_artists.json, which holds their Deezer ids)."""
+    from . import related
+
+    try:
+        arts = [a for a in json.loads(related.PATH.read_text()).values() if a and a.get("id")]
+    except (OSError, ValueError):
+        return []
+    arts.sort(key=lambda a: -a.get("fans", 0))
+    ids: list[int] = []
+    for a in arts[:n_artists]:
+        try:
+            data = deezer._get_json(f"https://api.deezer.com/artist/{int(a['id'])}/top?limit={per_artist}")
+        except Exception:
+            continue
+        ids += [t["id"] for t in data.get("data", []) if t.get("id")]
+    return [int(i) for i in dict.fromkeys(ids)]
+
+
 def refresh(workers: int = 4, log=print, pack: bool = False) -> dict:
     """Fingerprint chart songs that aren't indexed yet, and pack them to disk
     once enough are held in memory."""
     from . import identify
 
     t0 = time.time()
-    ids = chart_ids()
+    ids = list(dict.fromkeys(chart_ids() + artist_top_ids()))
     idx = identify.index()
     todo = [d for d in ids if not idx.has(d)]
     for i in range(0, len(todo), 200):

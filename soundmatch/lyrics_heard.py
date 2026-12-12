@@ -22,6 +22,7 @@ import numpy as np
 MODEL = os.environ.get("SOUNDMATCH_ASR_MODEL", "openai/whisper-base")
 ENABLED = os.environ.get("SOUNDMATCH_ASR", "1") != "0"
 SR = 16000
+SEPARATE = os.environ.get("SOUNDMATCH_ASR_SEPARATE", "0") == "1"  # isolate vocals first (Demucs)
 MIN_WORDS = 4  # distinct words needed before a transcript is searched
 
 # Phrases Whisper writes on music and silence that no lyric search should see.
@@ -91,10 +92,38 @@ def clean(text: str) -> str:
     return " ".join(out[:40])
 
 
-def transcribe(y16: np.ndarray) -> str:
+_sep = None
+
+
+def vocals(y16: np.ndarray) -> np.ndarray:
+    """The singing alone, separated from the band with Demucs (htdemucs).
+    Returns the input unchanged if Demucs is not installed."""
+    global _sep
+    try:
+        import torch
+        from demucs.apply import apply_model
+        from demucs.pretrained import get_model
+    except ImportError:
+        return y16
+    import scipy.signal
+
+    with _lock:
+        if _sep is None:
+            _sep = get_model("htdemucs").eval()
+    sr = _sep.samplerate
+    y = scipy.signal.resample_poly(y16, sr // 100, SR // 100).astype(np.float32)
+    with torch.no_grad():
+        out = apply_model(_sep, torch.tensor(np.stack([y, y]))[None], split=True, overlap=0.1, progress=False)[0]
+    v = out[_sep.sources.index("vocals")].mean(0).numpy()
+    return scipy.signal.resample_poly(v, SR // 100, sr // 100).astype(np.float32)
+
+
+def transcribe(y16: np.ndarray, separate: bool | None = None) -> str:
     """Cleaned words heard in mono 16 kHz audio ('' if none usable)."""
     if not available() or y16.size < SR:
         return ""
+    if SEPARATE if separate is None else separate:
+        y16 = vocals(y16)
     asr = _model()
     with _run_lock:
         out = asr(np.ascontiguousarray(y16, dtype=np.float32))
