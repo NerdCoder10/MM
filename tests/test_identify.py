@@ -214,3 +214,39 @@ def test_popular_artists_crawl_and_offline_cache(tmp_path, monkeypatch):
 
     monkeypatch.setattr(deezer, "_get_json", offline)
     assert set(charts.popular_artists(refresh=True)) == {1, 2, 3}  # the cached list is kept
+
+
+def test_words_heard_lead_to_a_fingerprint_match(fresh_index, tmp_path, monkeypatch):
+    """A song that isn't indexed but whose words were heard is fingerprinted
+    on the spot and matched, instead of staying a guess."""
+    import types
+
+    import soundfile as sf
+
+    from soundmatch import deep, lyrics_heard
+
+    for k in range(6):
+        h, t = identify.hashes(song(k))
+        fresh_index.add(5000 + k, h, t, persist=False)
+    target = song(42)
+
+    def fake_fingerprint(did):
+        if did == 4242:
+            h, t = identify.hashes(target)
+            fresh_index.add(did, h, t, persist=False)
+        return True
+
+    monkeypatch.setattr(identify, "fingerprint_preview", fake_fingerprint)
+    monkeypatch.setattr(deep, "available", lambda: False)
+    monkeypatch.setattr(lyrics_heard, "available", lambda: True)
+    monkeypatch.setattr(identify, "_words_heard", lambda source: "words that were sung here")
+    monkeypatch.setattr(identify, "_heard_candidates", lambda *a: [])
+    monkeypatch.setattr(identify, "_heard_check_ids", lambda heard, ids: [5003, 4242])
+    monkeypatch.setattr(identify, "_song", lambda eng, did, row_of: {"deezer_id": did, "title": f"S{did}",
+                                                                      "artists": f"A{did}"})
+    p = tmp_path / "clip.wav"
+    sf.write(p, target[SR * 9: SR * 17], SR)
+    res = identify.identify_recording(str(p), types.SimpleNamespace(deep_index=None, df=None), use_neural=True)
+    top = res["candidates"][0]
+    assert top["deezer_id"] == 4242 and top["kind"] == "fingerprint" and res["found"]
+    assert "words heard" in top["why"]

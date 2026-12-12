@@ -4,7 +4,11 @@ This is the path for recordings from outside a song's 30 s preview, where no
 fingerprint can match. For popular catalog songs it cuts a 12 s clip from the
 preview, mixes in crowd chatter 6 dB under the music, transcribes it with the
 speech recogniser, looks the words up with the lyric search and orders the
-results by how much they sound like the recording. Fingerprints are not used.
+results by how much they sound like the recording. Fingerprints are not used
+for the first numbers. "Confirmed" is the step after it: the songs the words
+point to (lyric matches plus Deezer title search) are fingerprinted and
+matched against the recording, as Identify does for songs it hadn't indexed
+(here matching is limited to those songs, which gives the same answer).
 
     python scripts/evaluate_words.py --songs 60
     SOUNDMATCH_ASR_MODEL=openai/whisper-small python scripts/evaluate_words.py
@@ -62,7 +66,7 @@ def main():
         v, sr = sf.read(io.BytesIO(r["audio"]["bytes"]), dtype="float32")
         voices.append(librosa.resample(v, orig_sr=sr, target_sr=lyrics_heard.SR))
 
-    n = heard = top1 = top3 = 0
+    n = heard = top1 = top3 = listed = confirmed = wrong = 0
     secs = []
     for i, s in enumerate(seeds):
         s = int(s)
@@ -92,10 +96,20 @@ def main():
         hits = [right(d, eng, row_of, s) for d in ids[:3]]
         top1 += bool(hits and hits[0])
         top3 += any(hits)
+        check = identify._heard_check_ids(words, ids)
+        listed += any(right(d, eng, row_of, s) for d in check)
+        y_fp = librosa.resample(mix, orig_sr=lyrics_heard.SR, target_sr=identify.FP_SR)
+        v = identify.match_audio(y_fp, identify._hum(y_fp, identify.FP_SR), only=set(check))
+        if v and v[0]["score"] >= identify.MATCH_MIN:
+            good = right(v[0]["deezer_id"], eng, row_of, s)
+            confirmed += good
+            wrong += not good
     print(f"{lyrics_heard.MODEL}{' + vocals separated' if args.separate else ''}: {n} songs, {np.mean(secs):.1f} s per 12 s clip")
     print(f"  usable words heard: {heard / n:.0%}")
     print(f"  right song first:   {top1 / n:.0%}")
     print(f"  right song in top 3: {top3 / n:.0%}")
+    print(f"  right song among the {identify.HEARD_CHECK} checked: {listed / n:.0%}")
+    print(f"  confirmed by fingerprint: {confirmed / n:.0%} (wrong: {wrong})")
 
 
 if __name__ == "__main__":

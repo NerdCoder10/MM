@@ -700,7 +700,22 @@ def _heard_candidates(heard: str, emb, idx, row_of: dict) -> list[int]:
     return [int(hits[i]["deezer_id"]) for i in order]
 
 
+def _heard_check_ids(heard: str, heard_ids: list[int]) -> list[int]:
+    """Songs to fingerprint and match against the recording when words were
+    heard: the lyric matches, then Deezer's title search on the start and
+    the end of the transcript (titles are often sung). Only being among them
+    matters here, not the order: a fingerprint match settles it."""
+    from . import deezer
+
+    words = heard.split()
+    queries = [" ".join(words[:8])] + ([" ".join(words[-8:])] if len(words) > 10 else [])
+    titled = [int(h["id"]) for q in queries for h in deezer.search_tracks(q, limit=HEARD_TITLE_SEARCH)]
+    return list(dict.fromkeys(heard_ids + titled))[:HEARD_CHECK]
+
+
 HEARD_SEARCH = 8  # lyric search results to weigh by sound
+HEARD_TITLE_SEARCH = 6  # Deezer title results per query, checked by fingerprint
+HEARD_CHECK = 20  # songs fingerprinted on the spot from the words heard
 HEARD_SOUND_WEIGHT = 4.0  # see scripts/evaluate_words.py
 
 
@@ -757,6 +772,18 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
         matches = match_audio(y_fp, hum)
     heard = words_job.result() if words_job else ""
     heard_ids = _heard_candidates(heard, emb, idx, row_of) if heard else []
+    # 4. The words point to songs that may not be indexed: fingerprint them
+    #    now and match the recording again, so a guess can become a match.
+    if heard and not (matches and matches[0]["score"] >= MATCH_MIN):
+        check = _safe(_heard_check_ids, heard, heard_ids) or heard_ids
+        fingerprint_many(check)
+        verified = match_audio(y_fp, hum, only=set(check))
+        if verified and verified[0]["score"] >= MATCH_MIN:
+            best = {m["deezer_id"]: m for m in matches}
+            for m in verified:
+                if m["score"] > best.get(m["deezer_id"], {"score": -1})["score"]:
+                    best[m["deezer_id"]] = {**m, "via_words": True}
+            matches = sorted(best.values(), key=lambda m: -m["score"])
 
     # Candidates: fingerprint matches, then sound-alike and word matches.
     scores = [m["score"] for m in matches]
@@ -777,6 +804,8 @@ def identify_recording(source: bytes | str, eng, hint: str = "", use_neural: boo
             why = f"Fingerprint match: {m['score']} sound points line up"
             if m.get("via") == "cleaned":
                 why += " after filtering out the background"
+            if m.get("via_words"):
+                why += f" (checked because of the words heard: \u201c{_short(heard)}\u201d)"
             out.append({**song, "confidence": round(conf, 2), "kind": "fingerprint", "why": why,
                         "at_s": m["offset_s"]})
             seen.add(m["deezer_id"])

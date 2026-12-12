@@ -222,8 +222,8 @@ function renderMatches(data) {
   $("#matches-sub").textContent = data.found
     ? "Best match first; other possibilities below. Use the previews to check."
     : c.length
-      ? "No exact fingerprint match. These are the closest candidates: play the previews to check. Typing words you heard above and listening again helps."
-      : "Nothing matched. Try listening for longer, closer to the speaker, or type words you heard.";
+      ? "No exact fingerprint match. These are the closest candidates: play the previews to check. Fingerprints cover a 30-second part of each song, usually from the middle. A chorus repeats, so listening again during the chorus, or typing words you heard above, helps most."
+      : "Nothing matched. Try again during the chorus (fingerprints cover a 30-second part of each song, usually from the middle, and a chorus repeats), closer to the speaker, or type words you heard.";
   if (!data.found && data.heard) {
     const p = document.createElement("p");
     p.className = "heard muted";

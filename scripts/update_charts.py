@@ -1,8 +1,9 @@
 """Fingerprint the songs on Deezer's charts (worldwide, every genre, every
-country's top 100 and recent years' tops), so Identify knows current hits.
+country's top 100 and recent years' tops) and the top 25 tracks of the 5,000
+artists with the most fans, so Identify knows current hits and popular songs.
 
 The server does this by itself once a day; run it by hand for the first,
-large batch (about 46,000 songs, ~2 hours):
+large batch (about 110,000 songs, several hours; it resumes where it stopped):
 
     python scripts/update_charts.py
 """
