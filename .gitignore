@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+data/tracks_raw.csv
+data/catalog.pkl
+data/calibration_samples/
+.venv/
+data/scenes.npy
+data/scene_text.joblib
+data/deep_cache/
+data/deep_index/
+data/analysis_cache/
+data/fingerprints/
+data/fp_cache/
+data/noise_training/
+data/charts.json
