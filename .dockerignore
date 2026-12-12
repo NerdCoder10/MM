@@ -9,3 +9,4 @@ data/analysis_cache
 data/noise_training
 data/fp_cache
 data/charts.json
+data/popular_artists.json

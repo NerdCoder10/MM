@@ -4,12 +4,13 @@ The catalog stops at the songs it was built from, but people mostly try to
 identify what is playing now. Deezer publishes charts: the worldwide chart,
 one per genre, and "Deezer Charts" playlists for each country (the current
 top 100, and each recent year's). Their songs, and the top tracks of the
-2,000 most-followed artists, are fingerprinted like the catalog, and the
+5,000 artists with the most fans on Deezer, are fingerprinted like the catalog, and the
 server refreshes them once a day (see refresh_loop).
 """
 from __future__ import annotations
 
 import json
+import os
 import threading
 import time
 
@@ -50,30 +51,103 @@ def chart_ids() -> list[int]:
     return [int(i) for i in dict.fromkeys(ids) if i]
 
 
-TOP_ARTISTS = 2000  # most-followed artists whose top tracks are indexed
+TOP_ARTISTS = int(os.environ.get("SOUNDMATCH_CHART_ARTISTS", "5000"))  # artists with the most fans
 TRACKS_PER_ARTIST = 25
-# Measured on 1,236 popular Deezer songs: the catalog and charts covered 34%;
-# adding the top 25 tracks of the 2,000 most-followed artists covers ~51%
-# (+39,000 songs). 5,000 artists x 50 tracks reached only 56% for 5x the cost.
+ARTISTS = DATA_DIR / "popular_artists.json"
+ARTISTS_EVERY = 7 * 24 * 3600
+# Measured on 1,236 popular Deezer songs (rank 500,000+): the catalog and
+# charts covered 34%, the top 25 tracks of 2,000 artists from the catalog's
+# related-artists list 51%. Most songs still missing were by artists that list
+# never had (Muse, Kanye West, ROSALIA...): it only knew artists related to
+# catalog songs. Deezer's own related-artists links, crawled two steps out
+# from the charts and genres, rank them properly; in a sample of missed songs,
+# 63% of their artists were in that crawl's top 5,000 by fans, and 71% of
+# those songs were in their artist's top 25.
 
 
-def artist_top_ids(n_artists: int = TOP_ARTISTS, per_artist: int = TRACKS_PER_ARTIST) -> list[int]:
-    """Deezer ids of the most played tracks of the most-followed artists
-    (from data/related_artists.json, which holds their Deezer ids)."""
+def _crawl_artists(seeds: list[int], known: dict[int, dict], depth: int = 2,
+                   breadth: int = 8000, workers: int = 8) -> dict[int, dict]:
+    from concurrent.futures import ThreadPoolExecutor
+
+    def related(i: int) -> list[dict]:
+        try:
+            return deezer._get_json(f"https://api.deezer.com/artist/{i}/related?limit=50").get("data", [])
+        except Exception:
+            return []
+
+    frontier, seen = list(dict.fromkeys(seeds)), set()
+    for _ in range(depth):
+        todo = [i for i in frontier if i not in seen]
+        seen.update(todo)
+        found: list[int] = []
+        with ThreadPoolExecutor(workers) as ex:
+            for res in ex.map(related, todo):
+                for a in res:
+                    if a.get("id"):
+                        known[int(a["id"])] = {"name": a.get("name", ""), "fans": int(a.get("nb_fan") or 0)}
+                        found.append(int(a["id"]))
+        frontier = sorted(set(found), key=lambda i: -known[i]["fans"])[:breadth]
+    return known
+
+
+def popular_artists(refresh: bool = False) -> dict[int, dict]:
+    """Deezer artists with their fan counts, {id: {"name", "fans"}}: the
+    catalog's related artists plus a crawl of Deezer's related-artists links
+    from the chart and genre artists. Cached for a week."""
     from . import related
 
     try:
-        arts = [a for a in json.loads(related.PATH.read_text()).values() if a and a.get("id")]
+        cached = json.loads(ARTISTS.read_text())
+        if not refresh and time.time() - cached.get("checked", 0) < ARTISTS_EVERY:
+            return {int(k): v for k, v in cached["artists"].items()}
+    except (OSError, ValueError, KeyError):
+        cached = {}
+    known: dict[int, dict] = {}
+    try:
+        for a in json.loads(related.PATH.read_text()).values():
+            if a and a.get("id"):
+                known[int(a["id"])] = {"name": a.get("name", ""), "fans": int(a.get("fans") or 0)}
     except (OSError, ValueError):
-        return []
-    arts.sort(key=lambda a: -a.get("fans", 0))
-    ids: list[int] = []
-    for a in arts[:n_artists]:
+        pass
+    seeds = sorted(known, key=lambda i: -known[i]["fans"])[:2000]
+    try:
+        urls = ["https://api.deezer.com/chart/0/artists?limit=100"]
+        urls += [f"https://api.deezer.com/genre/{g['id']}/artists"
+                 for g in deezer._get_json("https://api.deezer.com/genre").get("data", []) if g.get("id")]
+        for url in urls:
+            for a in deezer._get_json(url).get("data", []):
+                known.setdefault(int(a["id"]), {"name": a.get("name", ""), "fans": 0})
+                seeds.append(int(a["id"]))
+    except Exception:
+        pass
+    before = len(known)
+    known = _crawl_artists(seeds, known)
+    if len(known) <= before and cached.get("artists"):  # offline: keep the old list
+        return {int(k): v for k, v in cached["artists"].items()}
+    try:
+        ARTISTS.write_text(json.dumps({"checked": time.time(), "artists": known}))
+    except OSError:
+        pass
+    return known
+
+
+def artist_top_ids(n_artists: int = TOP_ARTISTS, per_artist: int = TRACKS_PER_ARTIST,
+                   workers: int = 8) -> list[int]:
+    """Deezer ids of the most played tracks of the artists with the most fans."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    arts = popular_artists()
+    top = sorted(arts, key=lambda i: -arts[i].get("fans", 0))[:n_artists]
+
+    def tracks(aid: int) -> list[int]:
         try:
-            data = deezer._get_json(f"https://api.deezer.com/artist/{int(a['id'])}/top?limit={per_artist}")
+            data = deezer._get_json(f"https://api.deezer.com/artist/{aid}/top?limit={per_artist}")
         except Exception:
-            continue
-        ids += [t["id"] for t in data.get("data", []) if t.get("id")]
+            return []
+        return [t["id"] for t in data.get("data", []) if t.get("id")]
+
+    with ThreadPoolExecutor(workers) as ex:
+        ids = [i for res in ex.map(tracks, top) for i in res]
     return [int(i) for i in dict.fromkeys(ids)]
 
 

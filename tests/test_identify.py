@@ -184,3 +184,33 @@ def test_twin_releases_do_not_lower_confidence():
     assert identify.runner_up([40, 6]) == 6  # a chance match counts
     assert identify.runner_up([12, 9, 4]) == 9  # weak matches: no twin assumed
     assert identify.confidence(239, identify.runner_up([239, 239, 5])) > 0.9
+
+
+def test_popular_artists_crawl_and_offline_cache(tmp_path, monkeypatch):
+    import json
+    from soundmatch import charts, deezer, related
+
+    monkeypatch.setattr(charts, "ARTISTS", tmp_path / "artists.json")
+    monkeypatch.setattr(related, "PATH", tmp_path / "related.json")
+    (tmp_path / "related.json").write_text(json.dumps({"a": {"id": 1, "name": "A", "fans": 10}}))
+    graph = {1: [{"id": 2, "name": "B", "nb_fan": 500}], 2: [{"id": 3, "name": "C", "nb_fan": 50}]}
+
+    def fake(url):
+        if "/related" in url:
+            return {"data": graph.get(int(url.split("/artist/")[1].split("/")[0]), [])}
+        if "/top" in url:
+            aid = int(url.split("/artist/")[1].split("/")[0])
+            return {"data": [{"id": aid * 100 + k} for k in range(2)]}
+        return {"data": []}
+
+    monkeypatch.setattr(deezer, "_get_json", fake)
+    arts = charts.popular_artists()
+    assert set(arts) == {1, 2, 3} and arts[2]["fans"] == 500
+    # most fans first, artists beyond n left out
+    assert charts.artist_top_ids(n_artists=2, per_artist=2, workers=1) == [200, 201, 300, 301]
+
+    def offline(url):
+        raise OSError("offline")
+
+    monkeypatch.setattr(deezer, "_get_json", offline)
+    assert set(charts.popular_artists(refresh=True)) == {1, 2, 3}  # the cached list is kept
