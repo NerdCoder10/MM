@@ -86,14 +86,14 @@ Without the fingerprint index, Identify still works through the neural shortlist
 | Background | music 6 dB louder | equally loud | noise 6 dB louder |
 |---|---|---|---|
 | none | 100% | | |
-| one person talking | 98% | 97% | 97% |
-| crowd chatter (3–6 voices) | 97% | 95% | 93% |
-| street & traffic (engines, horns, sirens, trains) | 98% | 98% | 93% |
-| rain & wind | 98% | 95% | 80% |
-| household & people (vacuum, clapping, dog…) | 99% | 97% | 89% |
-| talking, through a phone-like mic (300–3400 Hz) | 98% | 98% | 96% |
+| one person talking | 99% | 100% | 99% |
+| crowd chatter (3–6 voices) | 99% | 96% | 87% |
+| street & traffic (engines, horns, sirens, trains) | 100% | 96% | 90% |
+| rain & wind | 98% | 95% | 76% |
+| household & people (vacuum, clapping, dog…) | 100% | 98% | 92% |
+| talking, through a phone-like mic (300–3400 Hz) | 100% | 99% | 100% |
 
-Measured on the 85,164-song index (100 songs, 15 s clips); with the 17,900-, 40,013- and 46,405-song indexes the numbers were within a few points (different sample songs), so the larger index made no measurable difference. The one clean miss is a song whose other release (single and album) lined up just as well.
+Measured on the 123,250-song index (99 songs, 15 s clips; another release of the same recording counts as right, as the page lists them as one song). The loudest-noise column moves by up to 7 points between samples of songs and noise: on the 85,164-song index it read 93% for crowd and 80% for rain. A separate check found no sign that the larger index causes it: with crowd chatter 6 dB louder than the music, 146 of 150 songs were found, 3 weren't heard well enough, and 1 was beaten by another song. The one clean miss is a song whose other release (single and album) lined up just as well.
 
 **Naming the background sound** (`python scripts/train_noise.py` reports this on held-out sounds and songs): with false alarms on plain music kept at 5%, it names the right one of 37 background sounds in 76% of clips where the noise is louder than the music, 64% where they are about equally loud, and 32% where the music is clearly louder (quiet background sounds are hard to hear under music, and also matter least for matching). A small neural network on top of the neural audio model did 10–20 points better than a linear classifier, and much better than matching the sound against text labels alone (26%).
 
