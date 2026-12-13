@@ -1,0 +1,75 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SoundMatch Identify: what song is playing?</title>
+  <link rel="stylesheet" href="/static/style.css">
+  <link rel="stylesheet" href="/static/identify.css">
+</head>
+<body>
+  <header class="top">
+    <div class="brand"><span class="logo" aria-hidden="true"></span>SoundMatch Identify</div>
+    <p class="tagline">Hold your phone or laptop near the music. Background noise is detected and filtered out, and you get every song it could be, with previews to check.</p>
+    <a class="identify-link" href="/" target="_blank" rel="noopener">Find songs like one you love →</a>
+  </header>
+
+  <main>
+    <section class="panel listen-panel">
+      <button id="listen" class="listen" type="button" aria-describedby="listen-hint">
+        <span class="ring" aria-hidden="true"></span>
+        <span class="listen-label">Tap to listen</span>
+      </button>
+      <p id="listen-hint" class="hint center">Listens for up to 15 seconds and stops as soon as it is sure (tap again to stop). Longer is better in a noisy room. It recognises recorded songs, including the words sung; humming and whistling can't be identified yet, so type any words you remember instead.</p>
+      <div class="meter" aria-hidden="true"><div id="level"></div></div>
+      <label class="auto-toggle"><input type="checkbox" id="auto"> Keep listening: identify every song that plays</label>
+      <p id="auto-log" class="hint center" hidden aria-live="polite"></p>
+
+      <div class="id-options">
+        <label class="label" for="hint">Words you heard, or what you remember <span class="muted">(optional)</span></label>
+        <input id="hint" maxlength="200" placeholder="e.g. a line of the chorus, part of the title, the artist">
+        <details class="upload-box">
+          <summary>Or upload a recording</summary>
+          <form id="upload-form">
+            <input type="file" id="upload" accept="audio/*,video/*">
+            <button class="btn" type="submit">Identify this file</button>
+          </form>
+        </details>
+      </div>
+    </section>
+
+    <section id="id-status" class="status" hidden></section>
+
+    <section id="noise" class="panel noise" hidden></section>
+
+    <section id="matches-wrap" hidden>
+      <h2 id="matches-title">Possible songs</h2>
+      <p id="matches-sub" class="hint"></p>
+      <ol id="matches" class="idm-list"></ol>
+    </section>
+
+    <section class="panel">
+      <label class="label" for="find">Search by title, artist or lyrics you remember</label>
+      <form id="find-form" class="find-form">
+        <input id="find" type="search" maxlength="200" placeholder="e.g. a line you remember, or 'blinding lights weeknd'">
+        <button class="btn" type="submit">Search</button>
+      </form>
+      <p class="hint">Searches the SoundMatch catalog and Deezer together (Deezer also has new releases). Typos are fine.</p>
+      <ol id="found" class="idm-list"></ol>
+    </section>
+
+    <section id="history-wrap" class="panel" hidden>
+      <div class="history-head">
+        <h2>Your recent finds</h2>
+        <button id="history-clear" class="btn small ghost" type="button">Clear</button>
+      </div>
+      <p class="hint">Songs identified on this device (kept only in this browser).</p>
+      <ol id="history" class="idm-list"></ol>
+    </section>
+
+    <p class="id-foot"><a href="/">SoundMatch</a> · Identification compares sound fingerprints with 30 s song previews; for parts of a song outside its preview, the closest-sounding songs are listed, so check with the previews.</p>
+  </main>
+
+  <script src="/static/identify.js"></script>
+</body>
+</html>

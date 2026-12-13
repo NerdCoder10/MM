@@ -1,0 +1,6 @@
+# Optional: deep listening and vibe search (neural audio model, ~1 GB with torch CPU).
+# Install CPU-only torch first to avoid the large CUDA build:
+#   pip install torch --index-url https://download.pytorch.org/whl/cpu
+-r requirements.txt
+torch>=2.2
+transformers>=4.45

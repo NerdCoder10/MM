@@ -1,0 +1,77 @@
+{
+  "n_samples": 614,
+  "targets": {
+    "danceability": {
+      "best_model": "extra_trees",
+      "cv_r2": 0.452,
+      "all_cv_r2": {
+        "ridge": 0.432,
+        "extra_trees": 0.452,
+        "gradient_boosting": 0.391
+      }
+    },
+    "energy": {
+      "best_model": "extra_trees",
+      "cv_r2": 0.716,
+      "all_cv_r2": {
+        "ridge": 0.71,
+        "extra_trees": 0.716,
+        "gradient_boosting": 0.702
+      }
+    },
+    "loudness": {
+      "best_model": "ridge",
+      "cv_r2": 0.678,
+      "all_cv_r2": {
+        "ridge": 0.678,
+        "extra_trees": 0.631,
+        "gradient_boosting": 0.583
+      }
+    },
+    "speechiness": {
+      "best_model": "extra_trees",
+      "cv_r2": 0.299,
+      "all_cv_r2": {
+        "ridge": 0.274,
+        "extra_trees": 0.299,
+        "gradient_boosting": 0.191
+      }
+    },
+    "acousticness": {
+      "best_model": "extra_trees",
+      "cv_r2": 0.652,
+      "all_cv_r2": {
+        "ridge": 0.626,
+        "extra_trees": 0.652,
+        "gradient_boosting": 0.622
+      }
+    },
+    "instrumentalness": {
+      "best_model": "extra_trees",
+      "cv_r2": 0.49,
+      "all_cv_r2": {
+        "ridge": 0.462,
+        "extra_trees": 0.49,
+        "gradient_boosting": 0.447
+      }
+    },
+    "liveness": {
+      "best_model": "ridge",
+      "cv_r2": 0.008,
+      "all_cv_r2": {
+        "ridge": 0.008,
+        "extra_trees": -0.018,
+        "gradient_boosting": -0.125
+      }
+    },
+    "valence": {
+      "best_model": "extra_trees",
+      "cv_r2": 0.4,
+      "all_cv_r2": {
+        "ridge": 0.352,
+        "extra_trees": 0.4,
+        "gradient_boosting": 0.369
+      }
+    }
+  }
+}
