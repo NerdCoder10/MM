@@ -587,6 +587,11 @@ def _warm_identify() -> None:
         if DEEP_ENABLED and deep.available():
             identify.noise_report(y48, y_fp)
             deep.embed_audio(y48)
+            # The speech model for words sung: loading it takes most of a
+            # minute, which the first song not found would otherwise wait.
+            from . import lyrics_heard
+
+            lyrics_heard.warm()
     except Exception:
         pass
 
